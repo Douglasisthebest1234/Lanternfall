@@ -1,0 +1,1654 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>LANTERNFALL</title>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&display=swap" rel="stylesheet">
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  body{display:flex;align-items:center;justify-content:center}
+  #wrap{position:relative}
+  canvas{display:block;image-rendering:pixelated;image-rendering:crisp-edges;background:#000}
+  #yt{position:fixed;right:12px;bottom:12px;width:256px;height:144px;border:2px solid #fff;display:none;z-index:5}
+  #hint{position:fixed;left:8px;top:6px;color:#444;font:11px monospace;pointer-events:none}
+</style>
+</head>
+<body>
+<div id="wrap"><canvas id="c" width="640" height="480"></canvas></div>
+<div id="yt"></div>
+<div id="hint">Arrows/WASD move · Z/Enter confirm · X/Shift cancel (hold to run) · C menu · M mute · F fullscreen</div>
+<script src="battle.js"></script>
+<script src="story.js"></script>
+<script src="snow.js"></script>
+<script src="mire.js"></script>
+<script src="forge.js"></script>
+<script src="finale.js"></script>
+<script src="endgame.js"></script>
+<script src="truelight.js"></script>
+<script src="admin.js"></script>
+<script src="rummage.js"></script>
+<script src="lastlight.js"></script>
+<script>
+"use strict";
+// =====================================================================
+//  LANTERNFALL — an original top-down story RPG (walkthrough build)
+// =====================================================================
+const W = 640, H = 480, T = 32, COLS = 20, ROWS = 15;
+const cv = document.getElementById('c');
+const ctx = cv.getContext('2d');
+ctx.imageSmoothingEnabled = false;
+const FONT = '"Press Start 2P", monospace';
+
+// ---------- scaling ----------
+function fit() {
+  // fill as much of the window as possible (keeps 4:3, pixel-crisp)
+  const s = Math.min(innerWidth / W, innerHeight / H);
+  cv.style.width = Math.floor(W * s) + 'px'; cv.style.height = Math.floor(H * s) + 'px';
+}
+addEventListener('resize', fit); fit();
+
+// ---------- input ----------
+const down = new Set(), pressed = new Set();
+const KEYMAP = {
+  ArrowUp:'up', KeyW:'up', ArrowDown:'down', KeyS:'down', ArrowLeft:'left', KeyA:'left', ArrowRight:'right', KeyD:'right',
+  KeyZ:'ok', Enter:'ok', Space:'ok', KeyX:'cancel', ShiftLeft:'cancel', ShiftRight:'cancel', KeyC:'menu', ControlLeft:'menu', KeyM:'mute', KeyP:'admin'
+};
+let typedChars = []; // raw typing for name screen
+addEventListener('keydown', e => {
+  Audio2.unlock();
+  if (e.code === 'KeyF' && state !== 'name' && state !== 'adminpw') {
+    if (document.fullscreenElement) document.exitFullscreen(); else document.documentElement.requestFullscreen().catch(() => {});
+    e.preventDefault(); return;
+  }
+  const k = KEYMAP[e.code];
+  if (state === 'adminpw') {
+    if (e.key.length === 1) typedChars.push(e.key);
+    else if (e.key === 'Backspace') typedChars.push('\b');
+    else if (e.key === 'Enter') typedChars.push('\n');
+    else if (e.key === 'Escape') typedChars.push('\x1b');
+    e.preventDefault(); return;
+  }
+  if (state === 'name') {
+    if (e.key.length === 1 && /[a-zA-Z]/.test(e.key)) { typedChars.push(e.key); e.preventDefault(); return; }
+    if (e.key === 'Backspace') { typedChars.push('\b'); e.preventDefault(); return; }
+    if (e.key === 'Enter') { typedChars.push('\n'); e.preventDefault(); return; }
+  }
+  if (k) { if (!down.has(k)) pressed.add(k); down.add(k); e.preventDefault(); }
+});
+addEventListener('keyup', e => { const k = KEYMAP[e.code]; if (k) down.delete(k); });
+const P = k => pressed.has(k);
+
+// =====================================================================
+//  AUDIO — tiny chiptune tracker + sfx (all original, generated live)
+// =====================================================================
+const Audio2 = (() => {
+  let ac = null, master = null, musicGain = null, muted = false;
+  let song = null, step = 0, nextTime = 0;
+  const mtof = m => 440 * Math.pow(2, (m - 69) / 12);
+  function unlock() {
+    if (ac) { if (ac.state === 'suspended') ac.resume(); return; }
+    ac = new (window.AudioContext || window.webkitAudioContext)();
+    master = ac.createGain(); master.gain.value = 0.5; master.connect(ac.destination);
+    musicGain = ac.createGain(); musicGain.gain.value = 0.35; musicGain.connect(master);
+  }
+  function tone(freq, t, dur, type, vol, dest) {
+    const o = ac.createOscillator(), g = ac.createGain();
+    o.type = type; o.frequency.value = freq;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(vol, t + 0.01);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+    o.connect(g); g.connect(dest || master); o.start(t); o.stop(t + dur + 0.02);
+  }
+  function noise(t, dur, vol, hp) {
+    const len = Math.floor(ac.sampleRate * dur), buf = ac.createBuffer(1, len, ac.sampleRate), d = buf.getChannelData(0);
+    for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
+    const s = ac.createBufferSource(), g = ac.createGain(), f = ac.createBiquadFilter();
+    f.type = 'lowpass'; f.frequency.value = hp || 1800;
+    s.buffer = buf; g.gain.value = vol; s.connect(f); f.connect(g); g.connect(master); s.start(t);
+  }
+  function tick() {
+    if (!ac || !song || muted) return;
+    const spb = 60 / song.bpm / 2; // eighth notes
+    if (nextTime < ac.currentTime) nextTime = ac.currentTime + 0.05;
+    while (nextTime < ac.currentTime + 0.15) {
+      const i = step % song.lead.length;
+      const n = song.lead[i];
+      if (n) tone(mtof(n), nextTime, spb * (song.legato || 1.6), song.wave || 'square', 0.12, musicGain);
+      if (i % 8 === 0 || (song.bassEvery && i % song.bassEvery === 0)) {
+        const b = song.bass[Math.floor(i / 8) % song.bass.length];
+        if (b) tone(mtof(b), nextTime, spb * (song.bassEvery ? song.bassEvery * 0.9 : 7), 'triangle', 0.25, musicGain);
+      }
+      if (song.arp && i % 2 === 1) {
+        const b = song.bass[Math.floor(i / 8) % song.bass.length];
+        if (b) tone(mtof(b + 24 + [0, 7, 12, 7][(i >> 1) % 4]), nextTime, spb * 0.8, 'square', 0.035, musicGain);
+      }
+      step++; nextTime += spb;
+    }
+  }
+  return {
+    unlock, tick,
+    play(s) { if (song === s) return; song = s; step = 0; if (ac) nextTime = ac.currentTime + 0.05; },
+    stop() { song = null; },
+    toggleMute() { muted = !muted; if (master) master.gain.value = muted ? 0 : 0.5; return muted; },
+    blip(p) { if (!ac || muted) return; tone(p || 520, ac.currentTime, 0.05, 'square', 0.06); },
+    select() { if (!ac || muted) return; tone(880, ac.currentTime, 0.06, 'square', 0.08); tone(1320, ac.currentTime + 0.05, 0.08, 'square', 0.06); },
+    move() { if (!ac || muted) return; tone(660, ac.currentTime, 0.04, 'square', 0.05); },
+    click() { if (!ac || muted) return; tone(220, ac.currentTime, 0.08, 'square', 0.1); tone(330, ac.currentTime + 0.06, 0.1, 'square', 0.08); },
+    gate() { if (!ac || muted) return; noise(ac.currentTime, 0.6, 0.3, 600); tone(110, ac.currentTime, 0.6, 'sawtooth', 0.08); },
+    save() { if (!ac || muted) return; [72, 76, 79, 84].forEach((m, i) => tone(mtof(m), ac.currentTime + i * 0.08, 0.3, 'triangle', 0.15)); },
+    item() { if (!ac || muted) return; [76, 79, 83].forEach((m, i) => tone(mtof(m), ac.currentTime + i * 0.07, 0.2, 'square', 0.08)); },
+    sting() { if (!ac || muted) return; [57, 64, 69, 72, 76].forEach((m, i) => tone(mtof(m), ac.currentTime + i * 0.02, 2.5, i % 2 ? 'triangle' : 'square', 0.07)); },
+    ring() { if (!ac || muted) return; for (let i = 0; i < 6; i++) tone(i % 2 ? 1320 : 1760, ac.currentTime + i * 0.07, 0.06, 'triangle', 0.08); },
+    alert() { if (!ac || muted) return; tone(1200, ac.currentTime, 0.12, 'square', 0.1); tone(1600, ac.currentTime + 0.08, 0.15, 'square', 0.08); },
+    whoosh() { if (!ac || muted) return; noise(ac.currentTime, 0.3, 0.2, 3000); },
+    hurt() { if (!ac || muted) return; tone(200, ac.currentTime, 0.15, 'square', 0.15); noise(ac.currentTime, 0.12, 0.25, 1500); },
+    slash() { if (!ac || muted) return; noise(ac.currentTime, 0.25, 0.25, 5000); },
+    hit() { if (!ac || muted) return; tone(140, ac.currentTime, 0.2, 'square', 0.15); noise(ac.currentTime, 0.15, 0.3, 1200); },
+    dust() { if (!ac || muted) return; noise(ac.currentTime, 0.9, 0.2, 4000); },
+    flee() { if (!ac || muted) return; [600, 500, 400].forEach((f, i) => tone(f, ac.currentTime + i * 0.06, 0.08, 'square', 0.07)); },
+    levelup() { if (!ac || muted) return; [72, 76, 79, 84, 88].forEach((m, i) => tone(mtof(m), ac.currentTime + i * 0.06, 0.2, 'square', 0.08)); },
+    wickLaugh() { if (!ac || muted) return; for (let i = 0; i < 8; i++) tone(700 - i * 40 + (i % 2) * 120, ac.currentTime + i * 0.09, 0.08, 'sawtooth', 0.07); },
+    crack() { if (!ac || muted) return; noise(ac.currentTime, 0.15, 0.4, 3000); tone(90, ac.currentTime, 0.2, 'square', 0.15); },
+    shatter() { if (!ac || muted) return; noise(ac.currentTime, 0.6, 0.4, 6000); },
+    crash() { if (!ac || muted) return; noise(ac.currentTime, 0.35, 0.35, 2500); tone(70, ac.currentTime, 0.25, 'sawtooth', 0.12); },
+    boom() { if (!ac || muted) return; noise(ac.currentTime, 1.6, 0.6, 900); tone(45, ac.currentTime, 1.2, 'sawtooth', 0.2); },
+    engine() { if (!ac || muted) return; tone(55 + Math.random() * 10, ac.currentTime, 0.12, 'sawtooth', 0.04); },
+    get muted() { return muted; }
+  };
+})();
+
+// Original compositions (8 steps = 1 bar)
+const SONGS = {
+  intro: { bpm: 66, wave: 'triangle', legato: 3.5, bass: [45, 43, 41, 40, 45, 43, 41, 44],
+    lead: [69,0,0,0,72,0,71,0, 67,0,0,0,0,0,64,0, 65,0,0,0,69,0,67,0, 64,0,0,0,0,0,0,0,
+           69,0,0,0,72,0,74,0, 76,0,0,0,74,0,72,0, 71,0,0,0,72,0,74,0, 71,0,0,0,68,0,0,0] },
+  battle: { bpm: 160, bass: [45, 45, 41, 43, 45, 45, 48, 47], bassEvery: 2, legato: 0.8,
+    lead: [69,0,72,0,76,0,72,74, 76,0,79,0,77,76,74,0, 72,0,69,0,65,0,69,72, 71,0,67,0,71,74,71,0,
+           69,0,72,76,81,0,79,77, 76,0,74,0,72,0,74,76, 77,0,76,74,72,0,71,0, 69,0,0,71,72,0,71,0] },
+  wick: { bpm: 140, bass: [48, 53, 48, 55], bassEvery: 4, legato: 0.6,
+    lead: [72,0,76,0,79,0,76,0, 77,0,0,0,76,74,72,0, 74,0,77,0,81,0,77,0, 79,0,0,0,0,0,0,0] },
+  gameover: { bpm: 60, wave: 'triangle', legato: 3.5, bass: [45, 41, 43, 40],
+    lead: [76,0,0,0,74,0,72,0, 71,0,0,0,69,0,0,0, 72,0,0,0,71,0,69,0, 68,0,0,0,0,0,0,0] },
+  hold: { bpm: 92, wave: 'triangle', legato: 2, bass: [50, 46, 43, 45], arp: true,
+    lead: [74,0,0,72,74,0,77,0, 76,0,74,0,72,0,0,0, 70,0,0,72,74,0,72,70, 69,0,0,0,0,0,0,0] },
+  dim: { bpm: 56, wave: 'triangle', legato: 4, bass: [38, 39, 38, 36],
+    lead: [62,0,0,0,0,0,65,0, 0,0,0,0,64,0,0,0, 0,0,0,0,62,0,0,0, 0,0,0,0,0,0,0,0] },
+  home: { bpm: 80, wave: 'triangle', legato: 2.5, bass: [48, 45, 41, 43], arp: true,
+    lead: [76,0,79,0,77,76,74,0, 72,0,0,74,76,0,0,0, 77,0,76,0,74,72,71,0, 72,0,0,0,0,0,0,0] },
+  pell: { bpm: 112, wave: 'square', legato: 1.4, bass: [50, 46, 48, 45, 50, 46, 43, 45], bassEvery: 2,
+    lead: [74,0,77,0,81,0,79,77, 76,0,0,0,74,0,72,0, 70,0,74,0,77,0,76,74, 73,0,0,0,0,0,0,0,
+           74,0,77,81,86,0,84,82, 81,0,79,0,77,0,76,0, 74,0,72,70,69,0,70,0, 69,0,0,0,0,0,0,0] },
+  snow: { bpm: 104, wave: 'triangle', legato: 0.9, bass: [45, 41, 43, 40], bassEvery: 4, arp: true,
+    lead: [76,0,79,0,0,76,0,0, 74,0,72,0,74,0,0,0, 72,0,76,0,0,72,0,0, 71,0,69,0,71,0,0,0] },
+  owls: { bpm: 150, legato: 0.7, bass: [48, 48, 53, 55], bassEvery: 2,
+    lead: [72,0,72,74,76,0,72,0, 77,0,76,0,74,0,0,0, 74,0,74,76,77,0,74,0, 79,0,77,0,76,0,74,0] },
+  rime: { bpm: 96, wave: 'triangle', legato: 1.6, bass: [41, 45, 46, 48], arp: true,
+    lead: [77,0,81,0,79,0,77,0, 76,0,74,0,72,0,0,0, 74,0,77,0,76,0,74,0, 72,0,0,0,0,0,0,0] },
+  talon: { bpm: 170, legato: 0.7, bass: [45, 45, 48, 50, 45, 45, 52, 50], bassEvery: 2,
+    lead: [69,0,69,0,81,0,76,0, 0,75,0,74,0,72,0,69, 72,74,0,0,69,0,69,0, 81,0,76,0,0,75,74,72,
+           67,0,67,0,79,0,76,0, 0,75,0,74,0,72,0,67, 69,71,72,0,74,0,76,0, 77,0,76,0,74,0,72,0] },
+  title: { bpm: 84, wave: 'triangle', legato: 3, bass: [45, 41, 48, 43],
+    lead: [76,0,0,74,72,0,69,0, 72,0,0,71,69,0,65,0, 67,0,0,69,72,0,76,0, 74,0,0,0,71,0,0,0] },
+  glade: { bpm: 96, bass: [45, 41, 43, 40], arp: true,
+    lead: [69,0,72,0,76,74,72,0, 71,0,72,74,72,0,69,0, 67,0,69,0,72,71,69,0, 64,0,67,0,69,0,0,0] },
+  path: { bpm: 108, bass: [50, 46, 48, 45], arp: true, legato: 1.2,
+    lead: [62,0,65,69,0,67,65,0, 62,0,65,70,0,69,67,0, 64,0,67,72,0,70,69,67, 65,0,64,0,62,0,0,0] },
+  puzzle: { bpm: 120, bass: [43, 43, 46, 45], bassEvery: 2, legato: 0.8,
+    lead: [67,0,0,70,0,0,72,0, 74,0,72,0,70,0,67,0, 67,0,0,70,0,0,74,0, 72,0,70,0,69,0,0,0] },
+  town: { bpm: 132, bass: [48, 53, 55, 48, 45, 50, 55, 48], arp: true, legato: 1,
+    lead: [72,0,76,0,79,0,76,0, 77,0,76,74,72,0,0,0, 74,0,77,0,81,0,79,0, 77,76,74,0,79,0,0,0,
+           76,0,72,0,69,0,72,0, 74,0,77,0,74,0,71,0, 72,0,76,79,84,0,79,0, 76,0,74,0,72,0,0,0] },
+  bridge: { bpm: 72, wave: 'triangle', legato: 3, bass: [40, 36, 38, 35],
+    lead: [71,0,0,0,74,0,0,0, 72,0,0,71,69,0,0,0, 67,0,0,0,69,0,71,0, 64,0,0,0,0,0,0,0] },
+  door: { bpm: 60, wave: 'sawtooth', legato: 2.5, bass: [33, 34, 33, 32],
+    lead: [57,0,0,0,0,0,58,0, 0,0,0,0,57,0,0,0, 55,0,0,0,0,0,56,0, 0,0,0,0,0,0,0,0] },
+  ending: { bpm: 90, wave: 'triangle', legato: 3, bass: [48, 45, 41, 43],
+    lead: [79,0,76,0,72,0,76,0, 77,0,72,0,69,0,72,0, 74,0,72,0,69,0,65,0, 67,0,71,0,74,0,0,0] },
+};
+
+// =====================================================================
+//  WORLD DATA
+// =====================================================================
+// Tiles:  # rock wall   T tree   ~ water   . stone floor   , grass   f glowflowers
+//         = bridge   R roof   H house wall   W window   O house door   X great door
+//         G gate (solid until opened)   : rubble (walkable)
+const SOLID = new Set(['#', 'T', '~', 'R', 'H', 'W', 'O', 'X', 'G', 'v', 'P']);
+
+const ROOMS = {
+  glade: {
+    name: 'Fallen Glade', song: 'glade', theme: 'forest', left: null, right: 'hollow', entryY: 7,
+    map: [
+      "####################",
+      "####TTTTTTTTTTTT####",
+      "###TT,,,,,,,,,,TT###",
+      "##TT,,,,,,,,,,,,TT##",
+      "##T,,,,,,,,,,,,,,T##",
+      "##T,,,,,,,,,,,,,,,,,",
+      "##T,,,,,,ff,,,,,,,,,",
+      "##T,,,,,ffff,,,,,,,,",
+      "##T,,,,,,ff,,,,,,,,,",
+      "##T,,,,,,,,,,,,,,,,,",
+      "##T,,,,,,,,,,,,,,T##",
+      "##TT,,,,,,,,,,,,TT##",
+      "###TT,,,,,,,,,,TT###",
+      "####TTTTTTTTTTTT####",
+      "####################"],
+    objects: [
+      { type: 'sign', x: 14, y: 3, text: ["(A weathered sign.)", "\"FALLEN GLADE. Those who drop from the Surface land soft here. The flowers see to it.\""] },
+      { type: 'item', x: 4, y: 10, item: 'Glowpetal', flag: 'item_glowpetal' },
+    ]
+  },
+  hollow: {
+    name: 'Ember Hollow', song: 'glade', theme: 'forest', left: 'glade', right: 'lgate', entryY: 7,
+    map: [
+      "####################",
+      "####################",
+      "###TTTTTTTTTTTTTT###",
+      "##TT,,,,,,,,,,,,TT##",
+      "#TT,,,,,,,,,,,,,,TT#",
+      ",,,,,,,,,,,,,,,,,,,,",
+      ",,,,,,,,,,,,,,,,,,,,",
+      ",,,,,,,,,,,,,,,,,,,,",
+      ",,,,,,,,,,,,,,,,,,,,",
+      ",,,,,,,,,,,,,,,,,,,,",
+      "#TT,,,,,,,,,,,,,,TT#",
+      "##TT,,,,,,,,,,,,TT##",
+      "###TTTTTTTTTTTTTT###",
+      "####################",
+      "####################"],
+    objects: [
+      { type: 'sign', x: 15, y: 3, text: ["\"EMBER HOLLOW. Mind the sparks.\"", "(Someone has scratched underneath: \"don't trust the candle\")"] },
+    ]
+  },
+  path: {
+    name: 'Lantern Path', song: 'path', theme: 'forest', left: 'talonfield', right: 'plates', entryY: 7,
+    map: [
+      "####################",
+      "####################",
+      "##TTTTTTTTTTTTTTTT##",
+      "TTT,,,,,,,,,,,,,,TTT",
+      "T,,,,,,,,,,,,,,,,,,T",
+      ",,,,,,,,,,,,,,,,,,,,",
+      ",,,,,,,,,,,,,,,,,,,,",
+      ",,,,,,,,,,,,,,,,,,,,",
+      ",,,,,,,,,,,,,,,,,,,,",
+      ",,,,,,,,,,,,,,,,,,,,",
+      "T,,,,,,,,,,,,,,,,,,T",
+      "TTT,,,,,,,,,,,,,,TTT",
+      "##TTTTTTTTTTTTTTTT##",
+      "####################",
+      "####################"],
+    objects: [
+      { type: 'save', x: 4, y: 4 },
+      { type: 'npc', kind: 'glowworm', name: 'Tallow', x: 11, y: 4, voice: 600,
+        talk: [
+          ["* Whoa. You came through Rimefall? And Talon didn't capture you?", "* She's been trying to catch a human for YEARS. Like, every single day.", "* Lanterns like that one are for resting. Rest is for remembering. That's what Pell always says.", "* The Great Door's way off to the east. Good luck, I guess!"],
+          ["* I glow when I'm nervous. I'm glowing a LOT right now."]] },
+      { type: 'sign', x: 16, y: 10, text: ["\"LANTERN PATH. Lanterns are for resting. Rest is for remembering.\""] },
+    ]
+  },
+  plates: {
+    name: 'Stone Hall', song: 'puzzle', theme: 'ruin', left: 'path', right: 'town', entryY: 7, gateFlag: 'gateOpen',
+    map: [
+      "####################",
+      "####################",
+      "####################",
+      "##..............####",
+      "##..............####",
+      "................G...",
+      "................G...",
+      "................G...",
+      "................G...",
+      "................G...",
+      "##..............####",
+      "##..............####",
+      "####################",
+      "####################",
+      "####################"],
+    objects: [
+      { type: 'sign', x: 3, y: 3, text: ["\"Three stones remember the weight of a traveller. Wake them all.\""] },
+      { type: 'plate', x: 6, y: 4, id: 'p1' },
+      { type: 'plate', x: 13, y: 3, id: 'p2' },
+      { type: 'plate', x: 9, y: 11, id: 'p3' },
+      { type: 'npc', kind: 'pebble', name: 'Pip', x: 14, y: 11, voice: 300,
+        talk: [
+          ["* ...i'm a rock.", "* don't step on me. i'm not one of the special rocks.", "* the special rocks are flat. i am round. very different."],
+          ["* still a rock. thanks for asking."]] },
+    ]
+  },
+  town: {
+    name: 'Lumen Crossing', song: 'town', theme: 'town', left: 'plates', right: 'bridge', entryY: 7,
+    map: [
+      "####################",
+      "#.RRRRR....RRRRRR..#",
+      "#.RRRRR....RRRRRR..#",
+      "#.HWOWH....HWHOHW..#",
+      "#..................#",
+      "....................",
+      "....................",
+      "....................",
+      "....................",
+      "....................",
+      "#..................#",
+      "#...~~~~~~~~.......#",
+      "#...~~~~~~~~.......#",
+      "#..................#",
+      "####################"],
+    objects: [
+      { type: 'save', x: 9, y: 4 },
+      { type: 'sign', x: 8, y: 10, text: ["\"WELCOME TO LUMEN CROSSING. Population: cozy.\""] },
+      { type: 'npc', kind: 'turtle', name: 'Brannoc', x: 3, y: 8, voice: 180,
+        talk: [
+          ["* Hm? A visitor from above. Haven't seen one of those in... let me count my rings.", "* ...Turtles don't have rings. Trees do. Never mind.", "* The Great Door is past Whisper Bridge. It's been shut longer than I've been slow."],
+          ["* Take your time, youngster. Everything worth reaching is worth reaching slowly."]] },
+      { type: 'npc', kind: 'ghost', name: 'Wisp', x: 15, y: 10, voice: 900,
+        talk: [
+          ["* boo.", "* ...was that scary? i've been practicing.", "* everyone here is too nice to say it isn't. you look honest."],
+          ["* boo! (that one was better, right?)"]] },
+      { type: 'npc', kind: 'snail', name: 'Courier Slo', x: 12, y: 6, voice: 420,
+        talk: [
+          ["* Mail delivery! Express service!", "* This letter was sent... *checks* ...eleven years ago.", "* I'm making EXCELLENT time."],
+          ["* If you need anything delivered, I'm your snail. Allow 8-12 years."]] },
+      { type: 'item', x: 17, y: 12, item: 'Dewdrop Candy', flag: 'item_candy' },
+    ]
+  },
+  bridge: {
+    name: 'Whisper Bridge', song: 'bridge', theme: 'water', left: 'town', right: 'door', entryY: 7,
+    map: [
+      "####################",
+      "~~~~~~~~~~~~~~~~~~~~",
+      "~~~~~~~~~~~~~~~~~~~~",
+      ",,,~~~~~~~~~~~~~~,,,",
+      ",,,~~~~~~~~~~~~~~,,,",
+      ",,,~~~~~~~~~~~~~~,,,",
+      ",,,==============,,,",
+      ",,,==============,,,",
+      ",,,==============,,,",
+      ",,,~~~~~~~~~~~~~~,,,",
+      ",,,~~~~~~~~~~~~~~,,,",
+      ",,,~~~~~~~~~~~~~~,,,",
+      "~~~~~~~~~~~~~~~~~~~~",
+      "~~~~~~~~~~~~~~~~~~~~",
+      "####################"],
+    objects: [
+      { type: 'npc', kind: 'frog', name: 'Old Gilly', x: 9, y: 6, voice: 250,
+        talk: [
+          ["* Shh. Listen.", "* The water down here whispers. Mostly it says \"blub.\"", "* But sometimes... sometimes it says \"blub blub.\"", "* I've been fishing here forty years. Never caught a thing. Best forty years of my life."],
+          ["* Blub. (That means 'good luck' in water.)"]] },
+      { type: 'item', x: 1, y: 4, item: 'Old Coin', flag: 'item_coin' },
+      { type: 'sign', x: 18, y: 4, text: ["\"WHISPER BRIDGE. Please do not whisper back. It encourages them.\""] },
+    ]
+  },
+  door: {
+    name: 'The Great Door', song: 'door', theme: 'ruin', left: 'bridge', right: null, entryY: 8,
+    map: [
+      "####################",
+      "####################",
+      "#######XXXXXX#######",
+      "#######XXXXXX#######",
+      "#######XXXXXX#######",
+      "#####..........#####",
+      "###..............###",
+      "..................##",
+      "..................##",
+      "..................##",
+      "###..............###",
+      "#####..........#####",
+      "####################",
+      "####################",
+      "####################"],
+    objects: [
+      { type: 'save', x: 4, y: 6 },
+    ]
+  }
+};
+Object.assign(ROOMS, STORY_ROOMS);
+const ROOM_ORDER = ['glade', 'hollow', 'lgate', 'training', 'dimwalk', 'longhall', 'grove', 'cottage', 'basement', 'snowwood', 'sentry', 'iceslide', 'memory', 'rimefall', 'talonfield', 'path', 'plates', 'town', 'bridge', 'door'];
+
+const ITEMS = {
+  'Glowpetal':     { desc: 'A petal that glows faintly. Smells like starlight.', use: 'You eat the Glowpetal. Your insides glow a little. Recovered 5 HP!', heal: 5 },
+  'Dewdrop Candy': { desc: 'A candy made from morning dew. Somehow chewy.', use: 'You eat the Dewdrop Candy. It tastes like a fresh start. Recovered 10 HP!', heal: 10 },
+  'Glowbell':      { desc: 'A little bell from Pell. Ring it and she\'ll answer.', use: '', keep: true },
+  'Moss Cookie':   { desc: 'A cookie with a suspicious green tint. Crunchy.', use: 'You eat the Moss Cookie. It tastes better than it looks. Recovered 8 HP!', heal: 8 },
+  'Moonberry Tart':{ desc: 'A slice of Pell\'s moonberry tart. Still warm.', use: 'You eat the Moonberry Tart. It tastes like someone cares about you. Recovered 99 HP!', heal: 99 },
+  'Saltroot Tart': { desc: 'A slice of Pell\'s saltroot tart. Savory!', use: 'You eat the Saltroot Tart. Surprisingly delicious. Recovered 99 HP!', heal: 99 },
+  'Old Coin':      { desc: 'A coin from no country you know. Worth 5G... maybe.', use: 'You flip the coin. It lands on its edge. You put it back.', keep: true },
+};
+Object.assign(ITEMS, SNOW_ITEMS);
+
+// =====================================================================
+//  GAME STATE
+// =====================================================================
+let state = 'boot';
+let frame = 0;
+let G = null; // persistent game data
+function newGame(name) {
+  return { name, room: 'glade', x: 9.5 * T, y: 7.6 * T, dir: 'down', hp: 20, maxhp: 20, lv: 1, gold: 0,
+           items: [], flags: {}, talks: {}, time: 0, saved: false, exp: 0, at: 10, df: 10, steps: 0 };
+}
+const SAVE_KEY = 'lanternfall_save_v1';
+function hasSave() { try { return !!localStorage.getItem(SAVE_KEY); } catch (e) { return false; } }
+function doSave() { G.saved = true; try { localStorage.setItem(SAVE_KEY, JSON.stringify(G)); } catch (e) {} }
+function loadSave() { try { return JSON.parse(localStorage.getItem(SAVE_KEY)); } catch (e) { return null; } }
+
+let room = null, tiles = null, objs = [];
+function enterRoom(id, x, y) {
+  G.room = id; room = ROOMS[id];
+  tiles = room.map.map(r => r.padEnd(COLS, '#').slice(0, COLS).split(''));
+  objs = room.objects.filter(o => !(o.type === 'item' && G.flags[o.flag])).map(o => Object.assign({}, o));
+  if (room.gateFlag && G.flags[room.gateFlag]) openGate(true);
+  G.x = x; G.y = y;
+  Audio2.play(SONGS[room.song]);
+  roomBanner = 120;
+  storyEnter(id);
+}
+function openGate(silent) {
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) if (tiles[y][x] === 'G') tiles[y][x] = ':';
+  if (!silent) Audio2.gate();
+}
+let roomBanner = 0;
+
+// =====================================================================
+//  COLLISION
+// =====================================================================
+function tileAt(tx, ty) {
+  if (ty < 0 || ty >= ROWS) return '#';
+  if (tx < 0) return room.left ? (tiles[ty][0]) : '#';
+  if (tx >= COLS) return room.right ? (tiles[ty][COLS - 1]) : '#';
+  return tiles[ty][tx];
+}
+function solidAt(px, py) {
+  const tx = Math.floor(px / T), ty = Math.floor(py / T);
+  if (SOLID.has(tileAt(tx, ty))) return true;
+  for (const o of objs) if (o.type !== 'plate' && o.x === tx && o.y === ty) return true;
+  return false;
+}
+function boxFree(x, y) {
+  if (CHEAT.noclip && state === 'overworld') return true;
+  const hw = 9, hh = 5;
+  return !solidAt(x - hw, y - hh) && !solidAt(x + hw, y - hh) && !solidAt(x - hw, y + hh) && !solidAt(x + hw, y + hh);
+}
+
+// =====================================================================
+//  DIALOG SYSTEM
+// =====================================================================
+let dlg = null; // {pages, i, shown, voice, choices, sel, onChoice, onDone}
+function say(pages, opts = {}) {
+  dlg = { pages: pages.slice(), i: 0, shown: 0, voice: opts.voice || 520, name: opts.name || null,
+          choices: opts.choices || null, sel: 0, onChoice: opts.onChoice || null, onDone: opts.onDone || null };
+}
+function updateDialog() {
+  const text = dlg.pages[dlg.i];
+  if (dlg.shown < text.length) {
+    const prev = Math.floor(dlg.shown);
+    dlg.shown += down.has('cancel') ? 3 : 0.75;
+    if (Math.floor(dlg.shown) !== prev && prev % 2 === 0 && text[prev] !== ' ') Audio2.blip(dlg.voice);
+    if (P('cancel')) dlg.shown = text.length;
+    return;
+  }
+  const last = dlg.i === dlg.pages.length - 1;
+  if (last && dlg.choices) {
+    // 3+ choices sit in a 2-column grid: LEFT/RIGHT move across, UP/DOWN move between rows
+    const grid = dlg.choices.length > 2, n = dlg.choices.length;
+    if (P('left') || (!grid && P('up'))) { dlg.sel = Math.max(0, dlg.sel - 1); Audio2.move(); }
+    if (P('right') || (!grid && P('down'))) { dlg.sel = Math.min(n - 1, dlg.sel + 1); Audio2.move(); }
+    if (grid && P('up') && dlg.sel >= 2) { dlg.sel -= 2; Audio2.move(); }
+    if (grid && P('down') && dlg.sel + 2 < n) { dlg.sel += 2; Audio2.move(); }
+    if (P('ok')) { Audio2.select(); const d = dlg; dlg = null; d.onChoice && d.onChoice(d.sel); }
+    return;
+  }
+  if (P('ok')) {
+    if (last) { const d = dlg; dlg = null; d.onDone && d.onDone(); }
+    else { dlg.i++; dlg.shown = 0; }
+  }
+}
+function wrap(text, maxW) {
+  const words = String(text == null ? '' : text).split(' '), lines = []; let cur = '';
+  for (const w of words) {
+    const t = cur ? cur + ' ' + w : w;
+    if (ctx.measureText(t).width > maxW && cur) { lines.push(cur); cur = w; } else cur = t;
+  }
+  if (cur) lines.push(cur);
+  return lines;
+}
+function drawBox(x, y, w, h) {
+  ctx.fillStyle = '#000'; ctx.fillRect(x, y, w, h);
+  ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
+}
+function drawDialog() {
+  const top = G && G.y > H * 0.62;
+  const by = top ? 12 : H - 152;
+  drawBox(20, by, W - 40, 140);
+  ctx.font = '14px ' + FONT; ctx.fillStyle = '#fff'; ctx.textBaseline = 'top';
+  let tx = 44;
+  if (dlg.name) { ctx.fillStyle = '#ffd84a'; ctx.fillText(dlg.name, 44, by + 18); ctx.fillStyle = '#fff'; }
+  const text = dlg.pages[dlg.i].slice(0, Math.floor(dlg.shown));
+  const full = wrap(dlg.pages[dlg.i], W - 100);
+  // wrap the partial text along the same lines as the full text, so words don't jump
+  let remaining = text.length, ly = by + (dlg.name ? 44 : 24);
+  for (const line of full) {
+    if (remaining <= 0) break;
+    ctx.fillText(line.slice(0, remaining), tx, ly);
+    remaining -= line.length + 1; ly += 24;
+  }
+  if (dlg.shown >= dlg.pages[dlg.i].length) {
+    if (dlg.choices && dlg.i === dlg.pages.length - 1) {
+      dlg.choices.forEach((c, i) => {
+        const grid = dlg.choices.length > 2, cx = grid ? 90 + (i % 2) * 260 : 90 + i * 220, cy = grid ? by + 86 + Math.floor(i / 2) * 26 : by + 108;
+        ctx.fillStyle = i === dlg.sel ? '#ffd84a' : '#fff';
+        ctx.fillText(c, cx, cy);
+        if (i === dlg.sel) drawHeartCursor(cx - 26, cy + 1);
+      });
+    } else if (frame % 40 < 24) {
+      ctx.fillStyle = '#fff'; ctx.fillText('▼', W - 70, by + 110);
+    }
+  }
+}
+// cursor: a small lantern-flame shape (the player's "soul" marker in this game)
+function drawHeartCursor(x, y) {
+  ctx.fillStyle = '#ffb020';
+  ctx.fillRect(x + 5, y, 4, 2); ctx.fillRect(x + 3, y + 2, 8, 4); ctx.fillRect(x + 1, y + 6, 12, 6); ctx.fillRect(x + 3, y + 12, 8, 2);
+  ctx.fillStyle = '#fff4b0'; ctx.fillRect(x + 5, y + 6, 4, 4);
+}
+
+// =====================================================================
+//  DRAWING — tiles, objects, player
+// =====================================================================
+const THEMES = {
+  forest: { floor: '#2b3d2a', floor2: '#30452e', wall: '#16121f', wallHi: '#241c33' },
+  ruin:   { floor: '#3a3446', floor2: '#433c51', wall: '#1d1828', wallHi: '#2c2540' },
+  town:   { floor: '#4a3f3a', floor2: '#544841', wall: '#1d1828', wallHi: '#2c2540' },
+  snow:   { floor: '#dfe8f2', floor2: '#e7eef7', wall: '#34405a', wallHi: '#46546f', snowy: true },
+  house:  { floor: '#6a4a30', floor2: '#704f33', wall: '#24160e', wallHi: '#3a261a' },
+  water:  { floor: '#2b3d2a', floor2: '#30452e', wall: '#14141f', wallHi: '#22223a' },
+};
+mireInit(); // the Glimmermere: songs, themes, room links, beercar route (mire.js)
+forgeInit(); // the Forgeworks, after the Glimmermere (forge.js)
+finaleInit(); // Marquee's finale, after the Forgeworks (finale.js)
+endgameInit(); // the ending: Hollin, Dozy's judgment, Wick (endgame.js)
+trueInit(); // true pacifist: the Undervault and the Unlit (truelight.js)
+function hash(x, y) { let h = x * 374761393 + y * 668265263; h = (h ^ (h >> 13)) * 1274126177; return ((h ^ (h >> 16)) >>> 0) / 4294967296; }
+
+function drawTile(ch, x, y, th, t) {
+  if (drawMireTile(ch, x, y, th, t)) return;
+  if (drawForgeTile(ch, x, y, th, t)) return;
+  if (drawFinaleTile(ch, x, y, th, t)) return;
+  if (drawEndTile(ch, x, y, th, t)) return;
+  const px = x * T, py = y * T;
+  const h = hash(x, y);
+  switch (ch) {
+    case '#':
+      ctx.fillStyle = th.wall; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = th.wallHi;
+      if (h > 0.6) ctx.fillRect(px + 6, py + 8, 10, 4);
+      if (h < 0.3) ctx.fillRect(px + 18, py + 20, 8, 4);
+      break;
+    case 'T':
+      ctx.fillStyle = th.floor; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#4a2f24'; ctx.fillRect(px + 13, py + 20, 6, 12);
+      ctx.fillStyle = h > 0.5 ? '#1b4a2e' : '#1f5534'; ctx.beginPath(); ctx.arc(px + 16, py + 14, 14, 0, 7); ctx.fill();
+      ctx.fillStyle = '#2b6b42'; ctx.beginPath(); ctx.arc(px + 11, py + 10, 6, 0, 7); ctx.fill();
+      break;
+    case 'v':
+      ctx.fillStyle = '#020006'; ctx.fillRect(px, py, T, T);
+      if (h > 0.93) { ctx.fillStyle = '#2a2244'; ctx.fillRect(px + h * 20, py + 10, 2, 2); }
+      break;
+    case '~': {
+      ctx.fillStyle = '#16305a'; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#2d5a9a';
+      const o = Math.floor((t / 8 + x * 3 + y * 5) % 16);
+      ctx.fillRect(px + o, py + 8 + (y % 2) * 10, 10, 2);
+      if (h > 0.85) { ctx.fillStyle = '#7fd4ff'; ctx.fillRect(px + (o * 2 % 28), py + 24, 2, 2); }
+      break; }
+    case '=':
+      ctx.fillStyle = '#16305a'; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#7a5434'; ctx.fillRect(px, py + 1, T, T - 2);
+      ctx.fillStyle = '#5e3f26'; for (let i = 0; i < 4; i++) ctx.fillRect(px + i * 8 + 7, py + 1, 1, T - 2);
+      if (y === 6) { ctx.fillStyle = '#4a311d'; ctx.fillRect(px, py, T, 3); }
+      if (y === 8) { ctx.fillStyle = '#4a311d'; ctx.fillRect(px, py + T - 3, T, 3); }
+      break;
+    case 'R':
+      ctx.fillStyle = '#7a2b3a'; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#8f3747'; for (let i = 0; i < 4; i++) ctx.fillRect(px, py + i * 8, T, 3);
+      if (th.snowy) { ctx.fillStyle = '#f0f4fa'; ctx.fillRect(px, py, T, y === 1 ? 14 : 5); }
+      break;
+    case 'P':
+      ctx.fillStyle = th.floor; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#4a2f24'; ctx.fillRect(px + 14, py + 24, 5, 8);
+      ctx.fillStyle = h > 0.5 ? '#1f4a3a' : '#245440';
+      ctx.beginPath(); ctx.moveTo(px + 16, py - 2); ctx.lineTo(px + 31, py + 26); ctx.lineTo(px + 1, py + 26); ctx.fill();
+      ctx.fillStyle = '#f0f4fa'; ctx.beginPath(); ctx.moveTo(px + 16, py - 2); ctx.lineTo(px + 22, py + 9); ctx.lineTo(px + 10, py + 9); ctx.fill();
+      ctx.fillRect(px + 5, py + 22, 8, 3); ctx.fillRect(px + 19, py + 20, 9, 3);
+      break;
+    case 'i': {
+      ctx.fillStyle = (x + y) % 2 ? '#a8d4f0' : '#b4dcf4'; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = 'rgba(255,255,255,0.7)'; if (h > 0.5) ctx.fillRect(px + 6 + h * 8, py + 8, 8, 2); if (h < 0.3) ctx.fillRect(px + 18, py + 22, 6, 2);
+      break; }
+    case 'H':
+      ctx.fillStyle = '#8a6a4a'; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#76583c'; ctx.fillRect(px, py + 10, T, 2); ctx.fillRect(px, py + 22, T, 2);
+      break;
+    case 'W':
+      ctx.fillStyle = '#8a6a4a'; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#ffd56b'; ctx.fillRect(px + 7, py + 7, 18, 16);
+      ctx.fillStyle = '#76583c'; ctx.fillRect(px + 15, py + 7, 2, 16); ctx.fillRect(px + 7, py + 14, 18, 2);
+      break;
+    case 'O':
+      ctx.fillStyle = '#8a6a4a'; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#4a2f1e'; ctx.fillRect(px + 6, py + 4, 20, 28);
+      ctx.fillStyle = '#ffd56b'; ctx.fillRect(px + 21, py + 18, 3, 3);
+      break;
+    case 'X': {
+      ctx.fillStyle = '#2a2236'; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#3d3350'; ctx.fillRect(px + 2, py + 2, T - 4, T - 4);
+      const glow = 0.4 + 0.3 * Math.sin(t / 30);
+      if ((x === 9 || x === 10) && y === 3) { ctx.fillStyle = `rgba(255,190,60,${glow})`; ctx.fillRect(px + 4, py + 4, T - 8, T - 8); }
+      if (y === 4) { ctx.fillStyle = '#1a1424'; ctx.fillRect(px, py + 26, T, 6); }
+      break; }
+    case 'G':
+      ctx.fillStyle = th.floor; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#6b6b7a'; for (let i = 0; i < 4; i++) ctx.fillRect(px + 3 + i * 8, py, 4, T);
+      ctx.fillStyle = '#9a9aaa'; ctx.fillRect(px, py + 4, T, 3); ctx.fillRect(px, py + 24, T, 3);
+      break;
+    case 'f': {
+      ctx.fillStyle = th.floor; ctx.fillRect(px, py, T, T);
+      const g = 0.6 + 0.4 * Math.sin(t / 25 + h * 6);
+      for (let i = 0; i < 4; i++) {
+        const fx = px + 4 + ((h * 97 + i * 7) % 22), fy = py + 4 + ((h * 53 + i * 11) % 22);
+        ctx.fillStyle = `rgba(120,255,220,${g})`; ctx.fillRect(fx, fy, 4, 4);
+        ctx.fillStyle = '#fff'; ctx.fillRect(fx + 1, fy + 1, 2, 2);
+      }
+      break; }
+    case ':':
+      ctx.fillStyle = th.floor; ctx.fillRect(px, py, T, T);
+      ctx.fillStyle = '#5a5262'; ctx.fillRect(px + 4 + h * 10, py + 6, 6, 4); ctx.fillRect(px + 16, py + 18 + h * 6, 8, 5);
+      break;
+    case ',':
+      ctx.fillStyle = (x + y) % 2 ? th.floor : th.floor2; ctx.fillRect(px, py, T, T);
+      if (h > 0.7) { ctx.fillStyle = '#4a6a3a'; ctx.fillRect(px + 8, py + 14, 2, 5); ctx.fillRect(px + 12, py + 12, 2, 7); }
+      break;
+    default: // '.'
+      ctx.fillStyle = (x + y) % 2 ? th.floor : th.floor2; ctx.fillRect(px, py, T, T);
+      if (h > 0.8) { ctx.fillStyle = 'rgba(0,0,0,0.15)'; ctx.fillRect(px + 6, py + 10, 10, 2); }
+  }
+}
+function drawTiles(tl, th, t) {
+  for (let y = 0; y < ROWS; y++) for (let x = 0; x < COLS; x++) drawTile(tl[y][x], x, y, th, t);
+}
+
+function drawObject(o, t, ox = 0, oy = 0) {
+  const px = (o.fx !== undefined ? o.fx : o.x * T) + ox, py = (o.fy !== undefined ? o.fy : o.y * T) + oy;
+  if (o.type === 'lamp') return drawLamp(o, px, py, t);
+  if (o.type === 'flamp') return drawFrostLamp(o, px, py, t);
+  if (o.type === 'furn') return drawFurn(o, px, py, t);
+  switch (o.type) {
+    case 'sign':
+      ctx.fillStyle = '#4a311d'; ctx.fillRect(px + 14, py + 16, 4, 14);
+      ctx.fillStyle = '#9a7048'; ctx.fillRect(px + 4, py + 4, 24, 14);
+      ctx.fillStyle = '#6b4a2d'; ctx.fillRect(px + 8, py + 8, 16, 2); ctx.fillRect(px + 8, py + 12, 12, 2);
+      break;
+    case 'save': {
+      const f = 0.5 + 0.5 * Math.sin(t / 8) * Math.sin(t / 13);
+      const grd = ctx.createRadialGradient(px + 16, py + 10, 2, px + 16, py + 10, 30);
+      grd.addColorStop(0, `rgba(255,200,80,${0.35 + f * 0.2})`); grd.addColorStop(1, 'rgba(255,200,80,0)');
+      ctx.fillStyle = grd; ctx.fillRect(px - 16, py - 20, 64, 64);
+      ctx.fillStyle = '#2a2a33'; ctx.fillRect(px + 14, py + 14, 4, 18); ctx.fillRect(px + 10, py + 28, 12, 4);
+      ctx.fillStyle = '#3a3a48'; ctx.fillRect(px + 9, py + 2, 14, 14);
+      ctx.fillStyle = '#ffcf5a'; ctx.fillRect(px + 11, py + 4, 10, 10);
+      ctx.fillStyle = '#fff6c0'; ctx.fillRect(px + 14, py + 6 + (f > 0.5 ? 0 : 1), 4, 6);
+      break; }
+    case 'item': {
+      const b = Math.sin(t / 15) * 2;
+      ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(px + 10, py + 24, 12, 3);
+      ctx.fillStyle = o.item === 'Old Coin' ? '#e0b030' : o.item === 'Glowpetal' ? '#7affd8' : '#9ad0ff';
+      ctx.fillRect(px + 11, py + 12 + b, 10, 10);
+      ctx.fillStyle = '#fff'; ctx.fillRect(px + 13, py + 14 + b, 3, 3);
+      if (t % 60 < 10) { ctx.fillRect(px + 24, py + 8, 2, 6); ctx.fillRect(px + 22, py + 10, 6, 2); }
+      break; }
+    case 'plate': {
+      const on = G.flags[o.id];
+      ctx.fillStyle = '#22202a'; ctx.fillRect(px + 3, py + 3, 26, 26);
+      ctx.fillStyle = on ? '#4fd17a' : '#77738a';
+      ctx.fillRect(px + 5, py + (on ? 7 : 5), 22, on ? 20 : 22);
+      ctx.fillStyle = on ? '#9affb8' : '#9a96ad'; ctx.fillRect(px + 12, py + (on ? 14 : 12), 8, 8);
+      break; }
+    case 'npc': drawNPC(o, px, py, t); break;
+  }
+}
+function drawNPC(o, px, py, t) {
+  if (drawStoryNPC(o, px, py, t)) return;
+  if (o.kind === 'wick') { const pop = Math.min(1, (o.pop = (o.pop || 0) + 1) / 30); ctx.save(); ctx.beginPath(); ctx.rect(px - 20, py - 40, 72, 72); ctx.clip(); drawWick(px + 16, py + 30 + (1 - pop) * 60, 0.9, o.face || 'smile', t); ctx.restore(); return; }
+  const bob = Math.round(Math.sin(t / 20 + o.x) * 1.5);
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(px + 6, py + 27, 20, 4);
+  switch (o.kind) {
+    case 'moth': {
+      const flap = Math.sin(t / 6) > 0 ? 0 : 3;
+      ctx.fillStyle = '#d9cfa8'; ctx.fillRect(px + 1 + flap, py + 4 + bob, 10, 16); ctx.fillRect(px + 21 - flap, py + 4 + bob, 10, 16);
+      ctx.fillStyle = '#b8a97a'; ctx.fillRect(px + 4 + flap, py + 8 + bob, 4, 6); ctx.fillRect(px + 24 - flap, py + 8 + bob, 4, 6);
+      ctx.fillStyle = '#f0ead0'; ctx.fillRect(px + 11, py + 6 + bob, 10, 20);
+      ctx.fillStyle = '#222'; ctx.fillRect(px + 12, py + 10 + bob, 3, 3); ctx.fillRect(px + 17, py + 10 + bob, 3, 3);
+      ctx.fillStyle = '#f0ead0'; ctx.fillRect(px + 11, py + 1 + bob, 2, 5); ctx.fillRect(px + 19, py + 1 + bob, 2, 5);
+      ctx.fillStyle = '#ffcf5a'; ctx.fillRect(px + 24, py + 18 + bob, 6, 8); // little lantern
+      break; }
+    case 'pebble':
+      ctx.fillStyle = '#7a7686'; ctx.beginPath(); ctx.ellipse(px + 16, py + 20, 12, 9, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = '#918da0'; ctx.fillRect(px + 9, py + 14, 6, 3);
+      ctx.fillStyle = '#222'; ctx.fillRect(px + 12, py + 19, 2, 3); ctx.fillRect(px + 19, py + 19, 2, 3);
+      break;
+    case 'turtle':
+      ctx.fillStyle = '#7aa06a'; ctx.fillRect(px + 22, py + 10, 8, 8); ctx.fillRect(px + 4, py + 24, 6, 5); ctx.fillRect(px + 20, py + 24, 6, 5);
+      ctx.fillStyle = '#5a7a3a'; ctx.beginPath(); ctx.ellipse(px + 14, py + 18, 13, 10, 0, Math.PI, 0); ctx.fill(); ctx.fillRect(px + 1, py + 18, 26, 6);
+      ctx.fillStyle = '#7f9e4f'; ctx.fillRect(px + 8, py + 11, 5, 5); ctx.fillRect(px + 16, py + 11, 5, 5);
+      ctx.fillStyle = '#222'; ctx.fillRect(px + 26, py + 12, 2, 2);
+      ctx.fillStyle = '#ddd'; ctx.fillRect(px + 27, py + 17, 3, 4); // beard
+      break;
+    case 'ghost': {
+      const g = Math.round(Math.sin(t / 15) * 3);
+      ctx.globalAlpha = 0.85;
+      ctx.fillStyle = '#e8f0ff'; ctx.beginPath(); ctx.arc(px + 16, py + 10 + g, 10, Math.PI, 0); ctx.fill();
+      ctx.fillRect(px + 6, py + 10 + g, 20, 12);
+      for (let i = 0; i < 3; i++) ctx.fillRect(px + 6 + i * 7, py + 22 + g, 5, 3 + ((t >> 3) + i) % 2 * 2);
+      ctx.fillStyle = '#334'; ctx.fillRect(px + 11, py + 8 + g, 3, 4); ctx.fillRect(px + 18, py + 8 + g, 3, 4); ctx.fillRect(px + 14, py + 15 + g, 4, 3);
+      ctx.globalAlpha = 1;
+      break; }
+    case 'snail':
+      ctx.fillStyle = '#c9b38a'; ctx.fillRect(px + 2, py + 22, 26, 6); ctx.fillRect(px + 22, py + 12, 6, 12);
+      ctx.fillRect(px + 22, py + 6, 2, 6); ctx.fillRect(px + 27, py + 6, 2, 6);
+      ctx.fillStyle = '#b05a3a'; ctx.beginPath(); ctx.arc(px + 12, py + 16, 10, 0, 7); ctx.fill();
+      ctx.fillStyle = '#d98a5a'; ctx.beginPath(); ctx.arc(px + 12, py + 16, 5, 0, 7); ctx.fill();
+      ctx.fillStyle = '#3a5aa0'; ctx.fillRect(px + 4, py + 2 + bob, 12, 6); // mail bag
+      ctx.fillStyle = '#222'; ctx.fillRect(px + 25, py + 15, 2, 2);
+      break;
+    case 'frog':
+      ctx.fillStyle = '#3f8a4a'; ctx.beginPath(); ctx.ellipse(px + 16, py + 20, 12, 9, 0, 0, 7); ctx.fill();
+      ctx.fillStyle = '#5ab060'; ctx.fillRect(px + 8, py + 8, 7, 7); ctx.fillRect(px + 17, py + 8, 7, 7);
+      ctx.fillStyle = '#111'; ctx.fillRect(px + 10, py + 10, 3, 3); ctx.fillRect(px + 19, py + 10, 3, 3);
+      ctx.fillStyle = '#8a6a3a'; ctx.fillRect(px + 26, py + 2, 2, 22); // fishing rod
+      ctx.fillStyle = '#ddd'; ctx.fillRect(px + 28, py + 2, 1, 10);
+      ctx.fillStyle = '#e8d8a0'; ctx.fillRect(px + 6, py + 2, 10, 4); // straw hat
+      break;
+  }
+}
+
+// The player: a kid with a long amber scarf
+function drawPlayer(x, y, dir, step, scale = 1) {
+  if (G && G.flags && G.flags.lastLight) drawLastAura(x, y, scale);
+  if (isRummage()) return drawRaccoon(x, y, dir, step, scale);
+  ctx.save(); ctx.translate(Math.round(x), Math.round(y)); ctx.scale(scale, scale);
+  const lg = step ? (step === 1 ? 2 : -2) : 0;
+  ctx.fillStyle = 'rgba(0,0,0,0.3)'; ctx.fillRect(-9, -2, 18, 4);
+  // legs
+  ctx.fillStyle = '#2a2a3a'; ctx.fillRect(-6, -8 - Math.max(0, lg), 5, 8); ctx.fillRect(1, -8 - Math.max(0, -lg), 5, 8);
+  // body
+  ctx.fillStyle = '#5a7ab0'; ctx.fillRect(-8, -20, 16, 13);
+  ctx.fillStyle = '#4a6698'; ctx.fillRect(-8, -12, 16, 2);
+  // scarf
+  ctx.fillStyle = '#e8a030'; ctx.fillRect(-8, -21, 16, 4);
+  if (dir !== 'up') { if (dir !== 'right') ctx.fillRect(-11, -19, 4, 8 + (step ? 1 : 0)); else ctx.fillRect(-12, -20, 5, 4); }
+  else ctx.fillRect(3, -19, 4, 10);
+  // head
+  ctx.fillStyle = '#f2c9a0'; ctx.fillRect(-7, -33, 14, 12);
+  ctx.fillStyle = '#3a2618';
+  ctx.fillRect(-8, -35, 16, 5);
+  if (dir === 'up') ctx.fillRect(-8, -33, 16, 11);
+  else if (dir === 'left') { ctx.fillRect(2, -33, 6, 8); ctx.fillStyle = '#222'; ctx.fillRect(-5, -28, 2, 3); }
+  else if (dir === 'right') { ctx.fillRect(-8, -33, 6, 8); ctx.fillStyle = '#222'; ctx.fillRect(3, -28, 2, 3); }
+  else { ctx.fillRect(-8, -33, 3, 6); ctx.fillRect(5, -33, 3, 6); ctx.fillStyle = '#222'; ctx.fillRect(-4, -28, 2, 3); ctx.fillRect(2, -28, 2, 3); }
+  ctx.restore();
+}
+
+// =====================================================================
+//  OVERWORLD
+// =====================================================================
+let walkAnim = 0, fade = null; // fade: {t, dir, onMid}
+function startFade(onMid) { fade = { t: 0, onMid }; }
+function updateFade() {
+  fade.t++;
+  if (fade.t === 14) fade.onMid();
+  if (fade.t >= 28) fade = null;
+}
+function facingTile() {
+  const d = { up: [0, -1], down: [0, 1], left: [-1, 0], right: [1, 0] }[G.dir];
+  return [Math.floor((G.x + d[0] * 22) / T), Math.floor((G.y - 4 + d[1] * 22) / T)];
+}
+function interact() {
+  const [tx, ty] = facingTile();
+  const o = objs.find(o => o.x === tx && o.y === ty && o.type !== 'plate');
+  if (o) {
+    if (o.onTalk) return o.onTalk(o);
+    if (o.type === 'lamp') return lightLamp(o);
+    if (o.type === 'furn') return o.text ? say(o.text) : null;
+    if (o.type === 'sign') return say(o.text, { voice: 440 });
+    if (o.type === 'npc') {
+      const n = G.talks[o.name] || 0;
+      G.talks[o.name] = n + 1;
+      return say(o.talk[Math.min(n, o.talk.length - 1)], { voice: o.voice, name: o.name });
+    }
+    if (o.type === 'item') {
+      if (G.items.length >= 8) return say(['* Your pockets are full.']);
+      G.items.push(o.item); G.flags[o.flag] = true; objs = objs.filter(x => x !== o); Audio2.item();
+      return say([`* You found the ${o.item}.`]);
+    }
+    if (o.type === 'save') {
+      G.hp = G.maxhp;
+      return say(['* (The lantern hums softly. Its warmth settles in your chest.)', '* (HP fully restored.)', `* ${G.name}  LV ${G.lv}  ${fmtTime(G.time)}  -  ${ROOMS[G.room].name}`],
+        { choices: ['Save', 'Return'], onChoice: c => {
+          if (c === 0) { doSave(); Audio2.save(); say(['* (The lantern will remember you.)']); }
+        } });
+    }
+  }
+  const t = tileAt(tx, ty);
+  if (t === 'O' && room.doors && room.doors[tx + ',' + ty]) return say([room.doors[tx + ',' + ty]]);
+  if (t === 'i') return say(['* (Slippery ice. Very slippery. Suspiciously slippery.)']);
+  if (t && 'ewns'.includes(t)) return say(['* (The water is rushing past. It looks like it would carry you somewhere.)']);
+  if (t === 'm') return say(['* (A glowing mushroom. It hums softly when you get close.)']);
+  if (t === 'r') return say(['* (Tall reeds. Perfect for hiding in.)']);
+  if (t === 'L') return say(['* (Lava. You feel your eyebrows getting nervous.)']);
+  if (t === 'p') return say(['* (Pipes. They\'re humming. Something is being made somewhere.)']);
+  if (t === 'g') return say(['* (A metal grate. Warm air rises through it.)']);
+  if (t === 'k') return say(['* (Spider silk. It\'s sticky. And very well made.)']);
+  if (t === 'C') return say(['* (A velvet stage curtain. It smells like popcorn and ambition.)']);
+  if (t === '{' || t === '}') return say(['* (A conveyor belt. It\'s carrying glass toward the furnace. And you, if you let it.)']);
+  if (t && '<>^Y'.includes(t)) return say(['* (A steam vent. Step on it and it will launch you the way the arrow points.)']);
+  if (t === 'O') return say(['* (You knock. Someone inside says "five more minutes.")']);
+  if (t === 'W') return say(['* (A warm light. It smells like soup in there.)']);
+  if (t === 'X') return reachDoor();
+  if (t === 'G') return say(['* (A heavy gate. It won\'t budge.)']);
+  if (t === '~') return say(['* (The water whispers something. You choose not to listen.)']);
+  if (t === 'f') return say(['* (The flowers glow a little brighter when you look at them.)']);
+}
+function reachDoor() {
+  if (!G.flags.finalDone) return say(['* (The Great Door won\'t budge.)', '* (Something back in the Great Lantern\'s chamber is holding it shut.)']);
+  if (!G.flags.endRoute) G.flags.endRoute = endRoute();
+  Audio2.stop();
+  say(['* (The Great Door towers over you.)', '* (Ancient lantern-light flickers in its cracks... something is waiting beyond it.)', '* (You place your hand on the stone. It\'s warm.)', '* (The door begins to open...)'],
+    { voice: 200, onDone: () => startFade(() => { state = 'ending'; endT = 0; Audio2.play(G.flags.endRoute === 'genocide' ? null : G.flags.endRoute === 'pacifist' ? SONGS.sunrise : SONGS.ending); }) });
+}
+function fmtTime(s) { s = Math.floor(s); return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`; }
+
+function updateOverworld() {
+  G.time += 1 / 60;
+  if (roomBanner > 0) roomBanner--;
+  updateFlyers();
+  if (dlg) return updateDialog();
+  if (shop) return updateShop();
+  if (menu) return updateMenu();
+  if (P('menu')) { menu = { level: 0, sel: 0 }; Audio2.move(); return; }
+  if (P('admin') && adminUnlocked) { openAdmin('overworld'); return; }
+  if (G.slide) { slideStep(); return; }
+  if (storyStep()) return;
+  if (P('ok')) { interact(); return; }
+  let dx = 0, dy = 0;
+  if (down.has('left')) dx--; if (down.has('right')) dx++;
+  if (down.has('up')) dy--; if (down.has('down')) dy++;
+  const sp = (down.has('cancel') ? 3.5 : 2.2) * (CHEAT.speed ? 2 : 1);
+  if ((dx || dy) && !(dx && dy) && tryStartSlide(dx, dy)) { G.dir = dx < 0 ? 'left' : dx > 0 ? 'right' : dy < 0 ? 'up' : 'down'; walkAnim = 0; return; }
+  if (dx || dy) {
+    if (dy < 0) G.dir = 'up'; else if (dy > 0) G.dir = 'down';
+    if (dx < 0 && !dy) G.dir = 'left'; else if (dx > 0 && !dy) G.dir = 'right';
+    if (dx && dy) { const prefer = dx < 0 ? 'left' : 'right'; if (G.dir !== 'up' && G.dir !== 'down') G.dir = prefer; }
+    const nx = G.x + dx * sp, ny = G.y + dy * sp;
+    if (boxFree(nx, G.y)) G.x = nx;
+    if (boxFree(G.x, ny)) G.y = ny;
+    walkAnim += sp / 2.2;
+    if (CHEAT.noclip) { G.y = Math.max(24, Math.min(H - 4, G.y)); if (!room.left) G.x = Math.max(8, G.x); if (!room.right) G.x = Math.min(W - 8, G.x); }
+  } else walkAnim = 0;
+  // pressure plates
+  const ptx = Math.floor(G.x / T), pty = Math.floor((G.y) / T);
+  for (const o of objs) if (o.type === 'plate' && o.x === ptx && o.y === pty && !G.flags[o.id]) {
+    G.flags[o.id] = true; Audio2.click();
+    if (['p1', 'p2', 'p3'].every(k => G.flags[k]) && !G.flags.gateOpen) {
+      G.flags.gateOpen = true; openGate(); shake = 10;
+      say(['* (Click.)', '* (Somewhere to the east, a gate grinds open.)']);
+    }
+  }
+  // Wick's welcome in Ember Hollow
+  if (room === ROOMS.hollow && !G.flags.wickDone && !G.flags.wickStarted && G.x > 6 * T) {
+    G.flags.wickStarted = true; G.dir = 'right'; walkAnim = 0;
+    const wick = { type: 'npc', kind: 'wick', name: 'Wick', x: 11, y: Math.max(5, Math.min(9, Math.floor(G.y / T))) };
+    objs.push(wick); Audio2.stop();
+    say(['* Oh! Hiya there!', '* I\'m WICK. Wick the candle!', '* Hmmm... you\'re new to the Hollowdeep, aren\'t ya?', '* Gosh, you must be so confused. Somebody oughta teach you how things work down here!', '* Guess little old me will have to do. Ready? Here we go!'],
+      { name: 'Wick', voice: 1000, onDone: () => { objs = objs.filter(o => o !== wick); startEncounter('wick', { tutorial: true }); } });
+    return;
+  }
+  // random encounters
+  if ((dx || dy) && ENCOUNTERS[G.room] && !CHEAT.noenc) {
+    G.steps = (G.steps || 0) + sp;
+    if (!G.nextEnc) G.nextEnc = 700 + Math.random() * 900;
+    if (G.steps > G.nextEnc) { G.steps = 0; G.nextEnc = 0; const l = ENCOUNTERS[G.room]; startEncounter(l[Math.floor(Math.random() * l.length)]); return; }
+  }
+  // the Great Door: walking right up to it also triggers
+  if (room === ROOMS.door && G.y < 5 * T + 14 && G.x > 7 * T && G.x < 13 * T) { reachDoor(); return; }
+  // room exits
+  if (G.x < 0 && room.left) changeRoom(room.left, W - 12);
+  else if (G.x > W && room.right) changeRoom(room.right, 12);
+}
+function changeRoom(id, ax) {
+  const keepY = G.y;
+  startFade(() => {
+    enterRoom(id, ax, keepY);
+    if (!boxFree(ax, keepY)) G.y = room.entryY * T + 18;
+  });
+}
+let shake = 0;
+function drawOverworld() {
+  ctx.save();
+  if (shake > 0) { ctx.translate((Math.random() - 0.5) * shake, (Math.random() - 0.5) * shake); shake *= 0.85; if (shake < 0.5) shake = 0; }
+  drawTiles(tiles, THEMES[room.theme], frame);
+  // depth-sort objects and player
+  const list = objs.map(o => ({ y: o.type === 'plate' ? -1 : o.fy !== undefined ? o.fy + T : (o.y + 1) * T, o }));
+  list.push({ y: G.y, player: true });
+  list.sort((a, b) => a.y - b.y);
+  for (const e of list) {
+    if (e.player && G.disguise) drawSnowman(G.x, G.y + 2);
+    else if (e.player) drawPlayer(G.x, G.y + 2 - hopLift(), G.dir, walkAnim ? (Math.floor(walkAnim / 8) % 4 === 1 ? 1 : Math.floor(walkAnim / 8) % 4 === 3 ? 2 : 0) : 0, G.flags.tiny ? 0.65 : 1);
+    else drawObject(e.o, frame);
+  }
+  drawMireOverlay();
+  drawFinaleOverlay();
+  drawEndOverlay();
+  drawTrueOverlay();
+  drawForgeOverlay();
+  // darkness vignette for atmosphere
+  const v = ctx.createRadialGradient(G.x, G.y - 16, 80, G.x, G.y - 16, 520);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,10,0.55)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+  if (room.dark) drawDarkness(room.dark);
+  if (THEMES[room.theme].snowy) drawSnowfall();
+  drawLastLight();
+  ctx.restore();
+  if (roomBanner > 0) {
+    ctx.globalAlpha = Math.min(1, roomBanner / 30);
+    ctx.font = '14px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.fillStyle = '#000'; ctx.fillText(room.name, W / 2 + 2, 18);
+    ctx.fillStyle = '#fff'; ctx.fillText(room.name, W / 2, 16);
+    ctx.textAlign = 'left'; ctx.globalAlpha = 1;
+  }
+  if (menu) drawMenu();
+  if (shop) drawShop();
+  if (dlg) drawDialog();
+}
+
+// =====================================================================
+//  MENU (C)
+// =====================================================================
+let menu = null; // {level:0 main | 1 items | 2 itemAction | 3 stat, sel, isel, asel}
+function updateMenu() {
+  const m = menu;
+  if (m.level === 0) {
+    if (P('up')) { m.sel = (m.sel + 1) % 2; Audio2.move(); }
+    if (P('down')) { m.sel = (m.sel + 1) % 2; Audio2.move(); }
+    if (P('cancel') || P('menu')) { menu = null; return; }
+    if (P('ok')) {
+      if (m.sel === 0) { if (G.items.length) { m.level = 1; m.isel = 0; Audio2.select(); } }
+      else { m.level = 3; Audio2.select(); }
+    }
+  } else if (m.level === 1) {
+    if (P('up')) { m.isel = (m.isel + G.items.length - 1) % G.items.length; Audio2.move(); }
+    if (P('down')) { m.isel = (m.isel + 1) % G.items.length; Audio2.move(); }
+    if (P('cancel')) { m.level = 0; return; }
+    if (P('ok')) { m.level = 2; m.asel = 0; Audio2.select(); }
+  } else if (m.level === 2) {
+    if (P('left')) { m.asel = (m.asel + 2) % 3; Audio2.move(); }
+    if (P('right')) { m.asel = (m.asel + 1) % 3; Audio2.move(); }
+    if (P('cancel')) { m.level = 1; return; }
+    if (P('ok')) {
+      const name = G.items[m.isel], it = ITEMS[name];
+      menu = null;
+      if (m.asel === 0 && name === 'Glowbell') { callPell(); return; }
+      if (m.asel === 0 && it.equip) { say([equipItem(name, m.isel)]); return; }
+      if (m.asel === 0) {
+        if (!it.keep) G.items.splice(m.isel, 1);
+        if (it.heal) G.hp = Math.min(G.maxhp, G.hp + it.heal);
+        Audio2.item(); say(['* ' + it.use]);
+      } else if (m.asel === 1) say([`* "${name}" - ${it.desc}`]);
+      else { G.items.splice(m.isel, 1); say([`* The ${name} was thrown away.`]); }
+    }
+  } else if (m.level === 3) {
+    if (P('cancel') || P('ok')) m.level = 0;
+  }
+}
+function drawMenu() {
+  const m = menu;
+  ctx.font = '12px ' + FONT; ctx.textBaseline = 'top';
+  const lx = G.y < 200 && G.x < 260 ? W - 200 : 20;
+  drawBox(lx, 20, 180, 100);
+  ctx.fillStyle = '#fff'; ctx.fillText(G.name, lx + 16, 36);
+  ctx.font = '10px ' + FONT;
+  ctx.fillText(`LV  ${G.lv}`, lx + 16, 62); ctx.fillText(`HP  ${G.hp}/${G.maxhp}`, lx + 16, 78); ctx.fillText(`G   ${G.gold}`, lx + 16, 94);
+  drawBox(lx, 128, 180, 100);
+  ctx.font = '14px ' + FONT;
+  ['ITEM', 'STAT'].forEach((s, i) => {
+    ctx.fillStyle = !G.items.length && i === 0 ? '#777' : '#fff';
+    ctx.fillText(s, lx + 50, 152 + i * 36);
+    if (m.level === 0 && m.sel === i) drawHeartCursor(lx + 22, 152 + i * 36);
+  });
+  if (m.level === 1 || m.level === 2) {
+    drawBox(220, 20, 400, 360);
+    ctx.font = '13px ' + FONT;
+    G.items.forEach((s, i) => { ctx.fillStyle = '#fff'; ctx.fillText(s, 270, 48 + i * 32); if (m.isel === i && m.level === 1) drawHeartCursor(244, 48 + i * 32); });
+    ['USE', 'INFO', 'DROP'].forEach((s, i) => { ctx.fillStyle = '#fff'; ctx.fillText(s, 270 + i * 110, 340); if (m.level === 2 && m.asel === i) drawHeartCursor(244 + i * 110, 340); });
+  }
+  if (m.level === 3) {
+    drawBox(220, 20, 400, 420);
+    ctx.font = '14px ' + FONT; ctx.fillStyle = '#fff';
+    const lines = [`"${G.name}"`, '', `LV  ${G.lv}`, `HP  ${G.hp} / ${G.maxhp}`, '', `AT  ${atkStat()}`, `DF  ${defStat()}`, '', `EXP: ${G.exp || 0}`, `NEXT: ${Math.max(0, (LV_EXP[G.lv] || 999) - (G.exp || 0))}`, '', `TOOL: ${G.weapon || 'Twig'}`, `WEAR: ${G.armor || 'Patched Scarf'}`, `GOLD: ${G.gold}`].concat(isRummage() ? [`ROUTE: ${rummageRoute().toUpperCase()}   KILLS: ${G.kills || 0}`] : []);
+    lines.forEach((l, i) => ctx.fillText(l, 250, 44 + i * 26));
+  }
+}
+
+// =====================================================================
+//  TITLE / NAME ENTRY
+// =====================================================================
+let titleSel = 0, nameBuf = '', nameSel = 0, confirmSel = 0, confirmMsg = '', confirmCanSay = true;
+const LETTERS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz'.split('');
+const NAME_OPTS = LETTERS.concat(['Back', 'Done']);
+const MAXNAME = 8;
+const SPECIAL = {
+  beercar: 'Buckle up.',
+  pell: 'Hey, that\'s my name!',
+  wisp: 'boo.',
+  gilly: 'Blub.',
+  slo: 'Your mail will arrive in 8-12 years.',
+  lantern: 'A bright choice.',
+  // --- more easter eggs. A string = just a message. {block:true} = you can't pick it. apply() = starts the game with a perk.
+  talon: 'THE NAME OF A HERO!!! ...YOU MAY BORROW IT. HOO-HAH!',
+  dozy: 'a solid name. very nappable.',
+  pom: 'That\'s MY name!!! ...We can share! SO COOL!',
+  tallow: 'You picked my name? I\'m glowing. I\'m glowing SO much.',
+  bunsley: 'Hope you like cocoa, hon!',
+  clatter: 'Click click! A waterproof choice.',
+  pip: 'still a rock.',
+  brannoc: 'Take your time, youngster. Pick... slowly.',
+  tusk: 'Respect the ice.',
+  glim: 'Somewhere, a lure-light flickers happily.',
+  owl: 'hoo goes there?',
+  human: 'Very original.',
+  lanternfall: 'That\'s the name of the game.',
+  lure: { msg: 'Get your own name, kid.', block: true },
+  wick: { msg: 'Heh heh heh... no.', block: true },
+  admin: { msg: 'Nice try. The real password is somewhere else.', block: true },
+  douglas: { msg: 'The best. Obviously. (+100 gold)', apply: g => { g.gold += 100; } },
+  rich: { msg: 'Money can\'t buy light. But it can buy cocoa. (+50 gold)', apply: g => { g.gold += 50; } },
+  tiny: { msg: 'Smol.', apply: g => { g.flags.tiny = true; } },
+  moth: { msg: 'You feel strangely drawn to the light. (Pell will be thrilled.)', apply: g => { g.items.push('Glowpetal'); } },
+  sans: { msg: 'sans? never heard of \'em. ...but you look like a RUMMAGE to me.', apply: g => { g.flags.char = 'rummage'; g.name = 'Rummage'; g.weapon = 'Bent Spoon'; } },
+  rummage: { msg: 'A raccoon of culture, I see.', apply: g => { g.flags.char = 'rummage'; g.weapon = 'Bent Spoon'; } },
+  snack: { msg: 'Packed a lunch. (+2 snacks)', apply: g => { g.items.push('Dewdrop Candy', 'Moss Cookie'); } },
+};
+function specialFor(name) { const v = SPECIAL[name.toLowerCase()]; return typeof v === 'string' ? { msg: v } : v || null; }
+// =====================================================================
+//  OPENING: boot -> story intro -> title splash -> instructions/continue
+// =====================================================================
+function bootUpdate() {
+  if (pressed.size) { state = 'intro'; intro = { i: 0, t: 0, shown: 0 }; Audio2.play(SONGS.intro); }
+}
+function bootDraw() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top'; ctx.font = '12px ' + FONT;
+  ctx.fillStyle = frame % 60 < 40 ? '#fff' : '#777';
+  ctx.fillText('[ press any key ]', W / 2, H / 2 - 6);
+  ctx.textAlign = 'left';
+}
+
+// ---- story intro: sepia panels with typed narration ----
+const PX = 120, PY = 50, PW = 400, PH = 220;
+function silhouettePerson(x, y, s = 1, arms = false) {
+  ctx.fillRect(x - 3 * s, y - 18 * s, 6 * s, 6 * s); ctx.fillRect(x - 4 * s, y - 12 * s, 8 * s, 10 * s);
+  ctx.fillRect(x - 4 * s, y - 2 * s, 3 * s, 6 * s); ctx.fillRect(x + 1 * s, y - 2 * s, 3 * s, 6 * s);
+  if (arms) { ctx.fillRect(x - 7 * s, y - 20 * s, 3 * s, 10 * s); ctx.fillRect(x + 4 * s, y - 20 * s, 3 * s, 10 * s); }
+}
+function silhouetteCreature(x, y, kind, s = 1) {
+  ctx.beginPath(); ctx.ellipse(x, y - 8 * s, 8 * s, 9 * s, 0, 0, 7); ctx.fill();
+  if (kind === 0) { ctx.fillRect(x - 7 * s, y - 22 * s, 3 * s, 8 * s); ctx.fillRect(x + 4 * s, y - 22 * s, 3 * s, 8 * s); } // ears
+  if (kind === 1) { ctx.beginPath(); ctx.arc(x, y - 18 * s, 6 * s, 0, 7); ctx.fill(); }                                  // round head
+  if (kind === 2) { ctx.fillRect(x - 12 * s, y - 14 * s, 6 * s, 3 * s); ctx.fillRect(x + 6 * s, y - 14 * s, 6 * s, 3 * s); } // wings
+}
+function glow(x, y, r, a) {
+  const g = ctx.createRadialGradient(x, y, 1, x, y, r);
+  g.addColorStop(0, `rgba(255,220,120,${a})`); g.addColorStop(1, 'rgba(255,200,80,0)');
+  ctx.fillStyle = g; ctx.fillRect(x - r, y - r, r * 2, r * 2);
+  ctx.fillStyle = `rgba(255,240,190,${Math.min(1, a * 1.5)})`; ctx.fillRect(x - 2, y - 3, 4, 6);
+}
+const ART = {
+  world(t) {
+    const sky = ctx.createLinearGradient(0, 0, 0, PH); sky.addColorStop(0, '#5a7ab0'); sky.addColorStop(1, '#f0c890');
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, PW, PH);
+    ctx.fillStyle = '#3a5a30'; ctx.beginPath(); ctx.ellipse(110, 240, 200, 80, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#2e4a26'; ctx.beginPath(); ctx.ellipse(320, 250, 190, 85, 0, 0, 7); ctx.fill();
+    ctx.fillStyle = '#1a1410';
+    [[70, 180, 0], [100, 178, 1], [135, 174, -1], [250, 186, 2], [285, 184, 1], [320, 188, 0]].forEach(([x, y, k]) =>
+      k < 0 ? silhouettePerson(x, y, 1.2, true) : (k % 2 ? silhouettePerson(x, y, 1.2) : silhouetteCreature(x, y, k, 1.1)));
+    for (let i = 0; i < 9; i++) glow(30 + i * 42 + Math.sin(t / 40 + i) * 6, 110 - ((t * 0.3 + i * 25) % 110), 18, 0.8);
+  },
+  dimming(t) {
+    ctx.fillStyle = '#141020'; ctx.fillRect(0, 0, PW, PH);
+    for (let i = 0; i < 30; i++) { ctx.fillStyle = '#cfc8e0'; ctx.fillRect(hash(i, 9) * PW, hash(i, 8) * 120, 2, 2); }
+    ctx.fillStyle = '#0a0810'; ctx.fillRect(0, 170, PW, 50);
+    ctx.strokeStyle = '#3a3040'; ctx.lineWidth = 2; ctx.beginPath(); ctx.moveTo(0, 60); ctx.quadraticCurveTo(PW / 2, 110, PW, 60); ctx.stroke();
+    for (let i = 0; i < 8; i++) {
+      const x = 25 + i * 50, y = 60 + Math.sin((x / PW) * Math.PI) * 25 + 12;
+      const out = 50 + i * 28, a = t < out ? 0.85 + Math.sin(t / 5 + i) * 0.1 : Math.max(0, 0.85 - (t - out) / 20);
+      ctx.fillStyle = '#3a3040'; ctx.fillRect(x - 1, y - 14, 2, 8); ctx.fillRect(x - 6, y - 6, 12, 14);
+      if (a > 0) glow(x, y + 1, 26, a);
+    }
+  },
+  door(t) {
+    ctx.fillStyle = '#1a1420'; ctx.fillRect(0, 0, PW, PH);
+    ctx.fillStyle = '#2e2638'; ctx.fillRect(110, 20, 180, 200);
+    ctx.fillStyle = '#463a54'; ctx.fillRect(120, 30, 75, 190); ctx.fillRect(205, 30, 75, 190);
+    const gap = Math.max(0, 14 - t / 14);
+    if (gap > 0) { const g = ctx.createLinearGradient(200 - 30, 0, 200 + 30, 0); g.addColorStop(0, 'rgba(255,200,90,0)'); g.addColorStop(0.5, 'rgba(255,220,130,0.9)'); g.addColorStop(1, 'rgba(255,200,90,0)'); ctx.fillStyle = g; ctx.fillRect(170, 30, 60, 190); ctx.fillStyle = '#ffe9b0'; ctx.fillRect(200 - gap / 2, 30, gap, 190); }
+    ctx.fillStyle = '#0c0a0e';
+    for (let i = 0; i < 9; i++) silhouettePerson(40 + i * 40 + (i > 3 ? 20 : 0), 214, 1.4, i % 2 === 0);
+  },
+  waiting(t) {
+    ctx.fillStyle = '#0e0c14'; ctx.fillRect(0, 0, PW, PH);
+    ctx.fillStyle = '#1e1a28'; ctx.beginPath(); ctx.ellipse(PW / 2, 40, 260, 90, 0, 0, Math.PI); ctx.fill();
+    ctx.fillStyle = '#16131e'; ctx.fillRect(0, 180, PW, 40);
+    [[60, 0], [120, 1], [175, 2], [235, 0], [290, 1], [345, 2]].forEach(([x, k], i) => {
+      const y = 190 + (i % 2) * 6;
+      glow(x + 12, y - 22, 34, 0.55 + Math.sin(t / 7 + i * 2) * 0.12);
+      ctx.fillStyle = '#05040a'; silhouetteCreature(x, y, k, 1.3);
+    });
+  },
+  mountain(t) {
+    const sky = ctx.createLinearGradient(0, 0, 0, PH); sky.addColorStop(0, '#3a3058'); sky.addColorStop(1, '#e0905a');
+    ctx.fillStyle = sky; ctx.fillRect(0, 0, PW, PH);
+    for (let i = 0; i < 4; i++) { ctx.fillStyle = 'rgba(255,230,210,0.25)'; ctx.fillRect(((t * 0.3 + i * 120) % (PW + 120)) - 120, 30 + i * 22, 90, 8); }
+    ctx.fillStyle = '#1e1626'; ctx.beginPath(); ctx.moveTo(-20, PH); ctx.lineTo(200, 40); ctx.lineTo(230, 55); ctx.lineTo(420, PH); ctx.fill();
+    ctx.fillStyle = '#2a2034'; ctx.beginPath(); ctx.moveTo(200, 40); ctx.lineTo(230, 55); ctx.lineTo(215, 70); ctx.fill();
+  },
+  climb(t) {
+    ctx.fillStyle = '#5a4a70'; ctx.fillRect(0, 0, PW, PH);
+    ctx.fillStyle = '#3a2e44'; ctx.beginPath(); ctx.moveTo(0, PH); ctx.lineTo(0, 170); ctx.lineTo(PW, 40); ctx.lineTo(PW, PH); ctx.fill();
+    ctx.fillStyle = '#2a2034'; for (let i = 0; i < 6; i++) ctx.fillRect(i * 70 + 10, 165 - i * 22 + 6, 30, 4);
+    const k = Math.min(1, t / 380), x = 40 + k * 300, y = 170 - k * 98;
+    drawPlayer(x, y, 'right', Math.floor(t / 10) % 2 + 1, 1.3);
+  },
+  fall(t) {
+    // a long scene: walk to the pit at the summit, trip, and fall a long way down
+    const cam = t < 200 ? 0 : Math.min(560, (t - 200) * 2.6);
+    ctx.save(); ctx.translate(0, -cam);
+    ctx.fillStyle = '#5a4a70'; ctx.fillRect(0, 0, PW, 120);
+    ctx.fillStyle = '#3a2e44'; ctx.fillRect(0, 120, PW, 680);
+    ctx.fillStyle = '#05040a'; ctx.fillRect(150, 120, 110, 680);           // the pit
+    ctx.fillStyle = '#2a2034'; for (let i = 0; i < 14; i++) { ctx.fillRect(140 + (i % 2) * 112, 140 + i * 48, 12, 18); }
+    ctx.strokeStyle = '#4a3a2a'; ctx.lineWidth = 2;                         // roots
+    for (let i = 0; i < 8; i++) { ctx.beginPath(); ctx.moveTo(i % 2 ? 260 : 150, 170 + i * 70); ctx.quadraticCurveTo(i % 2 ? 235 : 175, 190 + i * 70, i % 2 ? 245 : 165, 215 + i * 70); ctx.stroke(); }
+    const fy = 720; ctx.fillStyle = '#1c2a20'; ctx.fillRect(150, fy + 40, 110, 40);
+    for (let i = 0; i < 10; i++) { ctx.fillStyle = `rgba(120,255,220,${0.6 + Math.sin(t / 9 + i) * 0.3})`; ctx.fillRect(158 + i * 10, fy + 40 + (i % 3) * 3, 4, 4); }
+    glow(205, fy + 40, 90, Math.min(0.8, Math.max(0, (t - 260) / 120)));
+    if (t < 160) drawPlayer(20 + t * 0.8, 120, 'right', Math.floor(t / 10) % 2 + 1, 1.3);
+    else if (t < 200) { ctx.save(); ctx.translate(150, 116); ctx.rotate(Math.min(1.2, (t - 160) / 20)); drawPlayer(0, 4, 'right', 0, 1.3); ctx.restore(); }
+    else { const y = 120 + Math.min(620, (t - 200) * 2.75 + (t - 200) * (t - 200) * 0.002); ctx.save(); ctx.translate(205, y); ctx.rotate((t - 200) / 12); drawPlayer(0, 10, 'down', 0, 1.3); ctx.restore(); }
+    ctx.restore();
+  },
+};
+const INTRO = [
+  { art: 'world',    text: 'Long ago, the Surface and the Hollowdeep were one world, lit by the same lanterns.' },
+  { art: 'dimming',  text: 'Then came the Great Dimming. One by one, the lanterns of the deep began to go out.' },
+  { art: 'door',     text: 'Afraid the dark would spread, the people of the Surface sealed the deep away behind a Great Door.' },
+  { art: 'waiting',  text: 'Below, the creatures of the Hollowdeep kept their small lights burning... and waited.' },
+  { art: 'mountain', text: 'MT. WICKFELL. Many, many years later.' },
+  { art: 'climb',    text: 'Legends say that those who climb the mountain never come back down.' },
+  { art: 'fall',     text: '', len: 470 },
+];
+let intro = null;
+const INTRO_SPEED = 0.45;
+function introLen(p) { return p.len || Math.ceil(p.text.length / INTRO_SPEED) + 170; }
+function endIntro() { intro = null; state = 'splash'; splashT = 0; Audio2.stop(); Audio2.sting(); }
+function updateIntro() {
+  if (P('ok')) { endIntro(); return; }                 // Z / Enter skips the story, like the classics
+  const p = INTRO[intro.i]; intro.t++;
+  if (intro.shown < p.text.length) {
+    const prev = Math.floor(intro.shown); intro.shown += INTRO_SPEED;
+    if (Math.floor(intro.shown) !== prev && p.text[prev] !== ' ' && prev % 2 === 0) Audio2.blip(300);
+  }
+  if (intro.t > introLen(p)) { intro.i++; intro.t = 0; intro.shown = 0; if (intro.i >= INTRO.length) endIntro(); }
+}
+function drawIntro() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  if (!intro) return;
+  const p = INTRO[intro.i], len = introLen(p);
+  const a = Math.min(1, intro.t / 25, (len - intro.t) / 25);
+  ctx.save(); ctx.globalAlpha = Math.max(0, a);
+  ctx.beginPath(); ctx.rect(PX, PY, PW, PH); ctx.clip(); ctx.translate(PX, PY);
+  ART[p.art](intro.t);
+  // sepia wash, like an old storybook
+  ctx.globalCompositeOperation = 'color'; ctx.fillStyle = '#b08850'; ctx.fillRect(0, 0, PW, PH);
+  ctx.globalCompositeOperation = 'source-over';
+  ctx.restore();
+  if (p.art === 'fall' && intro.t > len - 80) { ctx.fillStyle = `rgba(255,255,255,${(intro.t - (len - 80)) / 60})`; ctx.fillRect(0, 0, W, H); }
+  if (p.text) {
+    ctx.font = '15px ' + FONT; ctx.textBaseline = 'top'; ctx.fillStyle = '#fff'; ctx.globalAlpha = Math.max(0, a);
+    let rem = Math.floor(intro.shown), y = 310;
+    for (const line of wrap(p.text, 440)) { if (rem <= 0) break; ctx.fillText(line.slice(0, rem), 100, y); rem -= line.length + 1; y += 30; }
+    ctx.globalAlpha = 1;
+  }
+}
+
+// ---- title splash ----
+let splashT = 0;
+function updateSplash() {
+  splashT++;
+  if (splashT > 40 && P('ok')) { state = 'title'; titleSel = 0; Audio2.select(); Audio2.play(SONGS.title); return; }
+  if (splashT > 1500) { state = 'intro'; intro = { i: 0, t: 0, shown: 0 }; Audio2.play(SONGS.intro); } // idle: replay the story
+}
+function drawSplash() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.font = '44px ' + FONT;
+  ctx.fillStyle = '#5a3a10'; ctx.fillText('LANTERNFALL', W / 2 + 4, 194);
+  ctx.fillStyle = '#ffcf5a'; ctx.fillText('LANTERNFALL', W / 2, 190);
+  if (splashT > 120) { ctx.font = '10px ' + FONT; ctx.fillStyle = frame % 70 < 50 ? '#888' : '#444'; ctx.fillText('[PRESS Z OR ENTER]', W / 2, 330); }
+  ctx.textAlign = 'left';
+}
+
+// ---- instructions (new game) / continue screen ----
+function titleOpts() { return hasSave() ? ['Continue', 'Reset', 'Admin'] : ['Begin Game', 'Sound: ' + (Audio2.muted ? 'Off' : 'On'), 'Admin']; }
+function updateTitle() {
+  const opts = titleOpts();
+  if (P('up') || P('left')) { titleSel = (titleSel + opts.length - 1) % opts.length; Audio2.move(); }
+  if (P('down') || P('right')) { titleSel = (titleSel + 1) % opts.length; Audio2.move(); }
+  if (P('cancel')) { state = 'splash'; splashT = 41; return; }
+  if (P('ok')) {
+    const o = opts[titleSel];
+    if (o.startsWith('Sound')) { Audio2.toggleMute(); return; }
+    if (o === 'Admin') { Audio2.select(); if (adminUnlocked) openAdmin('title'); else openAdminPassword(); return; }
+    Audio2.select();
+    if (o === 'Continue') {
+      G = loadSave(); if (!G) return;
+      startFade(() => { state = 'overworld'; enterRoom(G.room, G.x, G.y); });
+    } else { state = 'name'; nameBuf = ''; nameSel = 0; typedChars = []; }
+  }
+}
+function drawTitle() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'top';
+  const opts = titleOpts();
+  if (hasSave()) {
+    const s = loadSave() || {};
+    ctx.font = '16px ' + FONT; ctx.fillStyle = '#fff';
+    ctx.fillText(s.name || '', 110, 120); ctx.fillText('LV ' + (s.lv || 1), 300, 120); ctx.fillText(fmtTime(s.time || 0), 440, 120);
+    ctx.fillText((ROOMS[s.room] || {}).name || '', 110, 160);
+    opts.forEach((o, i) => { ctx.fillStyle = i === titleSel ? '#ffd84a' : '#fff'; ctx.fillText(o, 110 + i * 180, 230); if (i === titleSel) drawHeartCursor(82 + i * 180, 230); });
+  } else {
+    ctx.font = '14px ' + FONT; ctx.fillStyle = '#c0c0c0';
+    ctx.textAlign = 'center'; ctx.fillText('--- Instructions ---', W / 2, 50); ctx.textAlign = 'left';
+    ['[Z or ENTER] - Confirm', '[X or SHIFT] - Cancel / Run', '[C or CTRL] - Menu', '[Arrows / WASD] - Move', '[M] - Mute', 'Rest at a lantern to save.'].forEach((l, i) => ctx.fillText(l, 110, 100 + i * 34));
+    ctx.font = '16px ' + FONT;
+    opts.forEach((o, i) => { ctx.fillStyle = i === titleSel ? '#ffd84a' : '#fff'; ctx.fillText(o, 150, 340 + i * 40); if (i === titleSel) drawHeartCursor(122, 340 + i * 40); });
+  }
+  ctx.font = '8px ' + FONT; ctx.fillStyle = '#555'; ctx.textAlign = 'center';
+  ctx.fillText('LANTERNFALL  -  walkthrough build', W / 2, 455); ctx.textAlign = 'left';
+}
+function updateName() {
+  for (const c of typedChars) {
+    if (c === '\n') { typedChars = []; return submitName(); }
+    if (c === '\b') nameBuf = nameBuf.slice(0, -1);
+    else if (nameBuf.length < MAXNAME) nameBuf += c;
+    Audio2.move();
+  }
+  typedChars = [];
+  const cols = 7;
+  const n = NAME_OPTS.length;
+  if (P('left')) { nameSel = (nameSel + n - 1) % n; Audio2.move(); }
+  if (P('right')) { nameSel = (nameSel + 1) % n; Audio2.move(); }
+  if (P('up')) { nameSel = nameSel >= 52 ? (nameSel === 52 ? 49 : 51) : Math.max(0, nameSel - cols); Audio2.move(); }
+  if (P('down')) { if (nameSel < 52) nameSel = nameSel + cols <= 51 ? nameSel + cols : (nameSel % cols < 4 ? 52 : 53); Audio2.move(); }
+  if (P('cancel')) { nameBuf = nameBuf.slice(0, -1); Audio2.move(); }
+  if (P('ok')) {
+    const o = NAME_OPTS[nameSel];
+    if (o === 'Back') nameBuf = nameBuf.slice(0, -1);
+    else if (o === 'Done') return submitName();
+    else if (nameBuf.length < MAXNAME) nameBuf += o;
+    Audio2.select();
+  }
+}
+function submitName() {
+  if (!nameBuf.length) return;
+  const sp = specialFor(nameBuf);
+  confirmMsg = (sp && sp.msg) || 'Is this name correct?';
+  confirmCanSay = !(sp && sp.block);
+  confirmSel = confirmCanSay ? 1 : 0; state = 'confirm'; Audio2.select();
+}
+function drawName() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'top'; ctx.textAlign = 'center';
+  ctx.font = '16px ' + FONT; ctx.fillStyle = '#fff'; ctx.fillText('Name the wanderer.', W / 2, 40);
+  ctx.font = '22px ' + FONT; ctx.fillStyle = '#ffd84a'; ctx.fillText(nameBuf + (frame % 40 < 20 && nameBuf.length < MAXNAME ? '_' : ' '), W / 2, 90);
+  ctx.textAlign = 'left';
+  ctx.font = '16px ' + FONT;
+  for (let i = 0; i < 52; i++) {
+    const c = i % 7, r = Math.floor(i / 7);
+    const x = 120 + c * 60, y = 150 + r * 34;
+    const jitter = i === nameSel ? 0 : Math.round(Math.sin(frame / 10 + i) * 1);
+    ctx.fillStyle = i === nameSel ? '#ffd84a' : '#fff';
+    ctx.fillText(LETTERS[i], x + jitter, y);
+  }
+  ['Back', 'Done'].forEach((s, i) => {
+    const sel = nameSel === 52 + i;
+    ctx.fillStyle = sel ? '#ffd84a' : '#fff'; ctx.fillText(s, 180 + i * 200, 430);
+    if (sel) drawHeartCursor(152 + i * 200, 430);
+  });
+  ctx.font = '9px ' + FONT; ctx.fillStyle = '#666'; ctx.fillText('Or just type it + ENTER.  Backspace = erase', 120, 462);
+}
+function updateConfirm() {
+  if ((P('left') || P('right')) && confirmCanSay) { confirmSel = 1 - confirmSel; Audio2.move(); }
+  if (P('cancel')) { state = 'name'; return; }
+  if (P('ok')) {
+    if (confirmSel === 0) { state = 'name'; Audio2.move(); return; }
+    Audio2.select();
+    G = newGame(nameBuf);
+    const sp = specialFor(nameBuf); if (sp && sp.apply) sp.apply(G);
+    if (nameBuf.toLowerCase() === 'beercar') { startBeercar(); return; }
+    Audio2.stop();
+    startFade(() => { state = 'overworld'; enterRoom('glade', G.x, G.y); G.dir = 'down';
+      say(['* (You fell a very long way.)', '* (Soft, glowing flowers broke your fall.)', '* (Somewhere far away, a lantern flickers to life.)'], { voice: 400 }); });
+  }
+}
+function drawConfirm() {
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  ctx.textBaseline = 'top'; ctx.textAlign = 'center';
+  ctx.font = '16px ' + FONT; ctx.fillStyle = '#fff'; ctx.fillText(confirmMsg, W / 2, 80);
+  const s = 3 + Math.sin(frame / 20) * 0.15;
+  ctx.font = Math.round(14 * s) + 'px ' + FONT; ctx.fillStyle = '#ffd84a';
+  ctx.fillText(nameBuf, W / 2, 200);
+  ctx.font = '16px ' + FONT;
+  (confirmCanSay ? ['No', 'Yes'] : ['Go back']).forEach((o, i) => {
+    ctx.fillStyle = confirmSel === i ? '#ffd84a' : '#fff'; ctx.fillText(o, 200 + i * 240, 380);
+    if (confirmSel === i) drawHeartCursor(200 + i * 240 - 50, 380);
+  });
+  ctx.textAlign = 'left';
+}
+
+// =====================================================================
+//  ENDING (normal walkthrough)
+// =====================================================================
+let endT = 0;
+function updateEnding() {
+  endT++;
+  if (endT > endingLen() && P('ok')) { state = 'splash'; splashT = 0; Audio2.stop(); Audio2.sting(); }
+}
+function drawEnding() {
+  if (drawRouteEnding()) return;
+  const a = Math.min(1, endT / 120);
+  ctx.fillStyle = '#000'; ctx.fillRect(0, 0, W, H);
+  const grd = ctx.createRadialGradient(W / 2, 200, 10, W / 2, 200, 300 * a + 10);
+  grd.addColorStop(0, 'rgba(255,220,140,0.9)'); grd.addColorStop(1, 'rgba(255,180,60,0)');
+  ctx.fillStyle = grd; ctx.fillRect(0, 0, W, H);
+  drawPlayer(W / 2, 300, 'up', 0, 2);
+  ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+  ctx.globalAlpha = Math.min(1, Math.max(0, (endT - 60) / 60));
+  ctx.font = '16px ' + FONT; ctx.fillStyle = '#fff';
+  ctx.fillText(G.flags.lastLight ? 'Beyond the door, the dark follows...' : 'Beyond the door, the path continues...', W / 2, 40);
+  ctx.font = '12px ' + FONT; ctx.fillStyle = '#ffd84a';
+  ctx.fillText('END OF THE WALKTHROUGH', W / 2, 360);
+  ctx.fillStyle = '#ccc'; ctx.font = '10px ' + FONT;
+  ctx.fillText(`${G.name}   LV ${G.lv}   Items found: ${Object.keys(G.flags).filter(k => k.startsWith('item_')).length}/${Object.values(ROOMS).reduce((n, r) => n + r.objects.filter(o => o.type === 'item').length, 0)}   Time ${fmtTime(G.time)}`, W / 2, 392);
+  if (endT > 200 && frame % 60 < 40) ctx.fillText('Press Z to return to the title', W / 2, 440);
+  ctx.globalAlpha = 1; ctx.textAlign = 'left';
+}
+
+// =====================================================================
+//  BEERCAR  — the secret name. Plays the song and drives straight
+//  through every room to the end, wrecking everything on the way.
+// =====================================================================
+const BEERCAR_VIDEO = '36x7Usmb4K4';
+let bc = null;
+function startBeercar() {
+  Audio2.stop();
+  // YouTube embed (needs to be served over http://, see play.bat)
+  const box = document.getElementById('yt');
+  box.innerHTML = `<iframe width="256" height="144" src="https://www.youtube.com/embed/${BEERCAR_VIDEO}?autoplay=1&controls=1&rel=0&playsinline=1"
+    title="beercar" frameborder="0" allow="autoplay; encrypted-media" allowfullscreen></iframe>`;
+  box.style.display = 'block';
+  if (location.protocol === 'file:') {
+    // YouTube refuses embeds from file:// pages — open it in a tab instead (use play.bat to avoid this)
+    box.innerHTML = ''; box.style.display = 'none';
+    window.open('https://www.youtube.com/watch?v=' + BEERCAR_VIDEO, '_blank');
+  }
+  state = 'beercar';
+  bc = { phase: 'intro', t: 0, roomIdx: 0, car: null, parts: [], flying: [], tiles: null, objs: null, shake: 0, wrecked: 0, flash: 0 };
+}
+function stopBeercar() {
+  const box = document.getElementById('yt'); box.innerHTML = ''; box.style.display = 'none';
+  bc = null;
+}
+function bcLoadRoom(i) {
+  const r = ROOMS[ROOM_ORDER[i]];
+  bc.room = r;
+  bc.tiles = r.map.map(row => row.padEnd(COLS, '#').slice(0, COLS).split(''));
+  bc.objs = r.objects.map(o => Object.assign({}, o));
+  const last = i === ROOM_ORDER.length - 1;
+  bc.car = { x: -90, y: 8 * T, vx: 6 + i * 0.6, vy: 0, ang: 0, wheel: 0, last, turned: false };
+  bc.t = 0; bc.banner = 90;
+}
+const TILE_COLORS = { '#': '#2c2540', 'T': '#1f5534', '~': '#2d5a9a', 'R': '#8f3747', 'H': '#8a6a4a', 'W': '#ffd56b', 'O': '#4a2f1e', 'X': '#3d3350', 'G': '#9a9aaa', '=': '#7a5434', 'f': '#7affd8' };
+function burst(x, y, color, n, power) {
+  for (let i = 0; i < n; i++) bc.parts.push({ x, y, vx: (Math.random() - 0.3) * power, vy: -Math.random() * power, s: 3 + Math.random() * 6, c: color, life: 60 + Math.random() * 40, rot: Math.random() * 6 });
+}
+function updateBeercar() {
+  bc.t++;
+  if (bc.flash > 0) bc.flash--;
+  if (bc.shake > 0) bc.shake *= 0.9;
+  if (bc.phase === 'intro') {
+    if (bc.t % 6 === 0) Audio2.engine();
+    if (bc.t > 150) { bc.phase = 'drive'; bcLoadRoom(0); }
+    return;
+  }
+  if (bc.phase === 'drive') {
+    const c = bc.car;
+    if (bc.banner > 0) bc.banner--;
+    if (bc.t % 5 === 0) Audio2.engine();
+    c.wheel += Math.hypot(c.vx, c.vy) / 6;
+    if (c.last && !c.turned && c.x >= 9.5 * T) { c.turned = true; c.x = 9.5 * T; c.vy = -c.vx; c.vx = 0; c.ang = -Math.PI / 2; Audio2.engine(); }
+    if (!c.turned) {
+      // swerve toward whatever is still standing ahead — nothing escapes
+      let tgt = null, best = 1e9;
+      for (const o of bc.objs) { if (o.fly) continue; const ox = o.x * T + 16; if (ox > c.x + 10 && ox - c.x < best) { best = ox - c.x; tgt = o; } }
+      let want = tgt && best < 420 ? tgt.y * T + 16 : 8 * T;
+      if (c.last && c.x > 6 * T) want = 8 * T;
+      want = Math.max(70, Math.min(H - 70, want));
+      const dy = Math.max(-5, Math.min(5, (want - c.y) * 0.08));
+      c.y += dy; c.ang = Math.atan2(dy, c.vx);
+    }
+    c.x += c.vx; c.y += c.vy;
+    // exhaust
+    if (bc.t % 2 === 0) bc.parts.push({ x: c.x - Math.cos(c.ang) * 36, y: c.y - Math.sin(c.ang) * 36, vx: -Math.cos(c.ang) * 1 + (Math.random() - 0.5), vy: -0.5 - Math.random(), s: 6 + Math.random() * 6, c: 'rgba(200,200,200,0.5)', life: 30, smoke: true, rot: 0 });
+    // smash tiles under the car
+    const hw = 36, hh = 22;
+    const x0 = Math.floor((c.x - (c.turned ? hh : hw)) / T), x1 = Math.floor((c.x + (c.turned ? hh : hw)) / T);
+    const y0 = Math.floor((c.y - (c.turned ? hw : hh)) / T), y1 = Math.floor((c.y + (c.turned ? hw : hh)) / T);
+    for (let ty = y0; ty <= y1; ty++) for (let tx = x0; tx <= x1; tx++) {
+      if (tx < 0 || ty < 0 || tx >= COLS || ty >= ROWS) continue;
+      const ch = bc.tiles[ty][tx];
+      if (SOLID.has(ch) && ch !== '~' || ch === 'f') {
+        bc.tiles[ty][tx] = ':'; burst(tx * T + 16, ty * T + 16, TILE_COLORS[ch] || '#888', 10, 9);
+        bc.shake = 12; bc.wrecked++; if (bc.t % 3 === 0 || ch === 'X') Audio2.crash();
+      } else if (ch === '~') { bc.tiles[ty][tx] = '='; burst(tx * T + 16, ty * T + 16, '#7fd4ff', 4, 5); }
+    }
+    // send NPCs, signs, lanterns, items flying
+    for (const o of bc.objs) {
+      if (o.fly) continue;
+      const ox = o.x * T + 16, oy = o.y * T + 16;
+      if (Math.abs(ox - c.x) < hw + 20 && Math.abs(oy - c.y) < hh + 26) {
+        o.fly = { x: o.x * T, y: o.y * T, vx: c.vx * 1.4 + (Math.random() - 0.5) * 4 + (c.turned ? (Math.random() - 0.5) * 12 : 0), vy: -10 - Math.random() * 6 + c.vy, rot: 0, vr: (Math.random() - 0.5) * 0.5 };
+        bc.shake = 14; bc.wrecked++; Audio2.crash(); burst(ox, oy, '#fff', 8, 8);
+      }
+    }
+    // final door smash
+    if (c.last && c.turned && c.y < 3 * T) {
+      bc.phase = 'boom'; bc.t = 0; bc.flash = 40; bc.shake = 30; Audio2.boom();
+      for (let i = 0; i < 6; i++) burst(c.x + (Math.random() - 0.5) * 120, c.y + (Math.random() - 0.5) * 60, ['#ffcf5a', '#ff7a30', '#3d3350', '#fff'][i % 4], 30, 16);
+      for (let ty = 0; ty < 6; ty++) for (let tx = 5; tx < 15; tx++) if (bc.tiles[ty][tx] !== '.') bc.tiles[ty][tx] = ':';
+    }
+    if (!c.last && c.x > W + 90) {
+      bc.roomIdx++; bc.flash = 8; bcLoadRoom(bc.roomIdx);
+    }
+  }
+  if (bc.phase === 'boom') {
+    if (bc.t > 160) { bc.phase = 'end'; bc.t = 0; }
+  }
+  if (bc.phase === 'end') {
+    if (bc.t > 120 && P('ok')) { stopBeercar(); state = 'splash'; splashT = 0; Audio2.stop(); Audio2.sting(); return; }
+    if (bc.t % 4 === 0) bc.parts.push({ x: Math.random() * W, y: H + 10, vx: (Math.random() - 0.5), vy: -2 - Math.random() * 3, s: 4 + Math.random() * 8, c: 'rgba(255,240,200,0.7)', life: 200, bubble: true, rot: 0 });
+  }
+  // particles
+  for (const p of bc.parts) {
+    p.x += p.vx; p.y += p.vy; p.life--; p.rot += 0.2;
+    if (p.smoke) { p.s += 0.4; } else if (!p.bubble) p.vy += 0.5;
+  }
+  bc.parts = bc.parts.filter(p => p.life > 0 && p.y < H + 40);
+  if (bc.objs) for (const o of bc.objs) if (o.fly) { o.fly.x += o.fly.vx; o.fly.y += o.fly.vy; o.fly.vy += 0.6; o.fly.rot += o.fly.vr; }
+}
+function drawCar(x, y, ang, wheel, scale = 1) {
+  ctx.save(); ctx.translate(x, y); ctx.rotate(ang); ctx.scale(scale, scale);
+  // shadow
+  ctx.fillStyle = 'rgba(0,0,0,0.35)'; ctx.fillRect(-38, 12, 76, 8);
+  // body
+  ctx.fillStyle = '#e8a018'; ctx.fillRect(-38, -8, 76, 20);
+  ctx.fillStyle = '#c47e0c'; ctx.fillRect(-38, 6, 76, 6);
+  ctx.fillStyle = '#e8a018'; ctx.fillRect(-20, -22, 40, 16);
+  // windows
+  ctx.fillStyle = '#9ad8ff'; ctx.fillRect(-16, -19, 14, 11); ctx.fillRect(2, -19, 15, 11);
+  // the driver (our wanderer, scarf flapping)
+  ctx.fillStyle = '#f2c9a0'; ctx.fillRect(5, -17, 8, 7);
+  ctx.fillStyle = '#3a2618'; ctx.fillRect(4, -19, 10, 3);
+  ctx.fillStyle = '#e8a030'; ctx.fillRect(-8 - (frame % 6 < 3 ? 4 : 0), -12, 14, 3);
+  // foam roof — it's a beer car
+  ctx.fillStyle = '#fffbe8'; for (let i = 0; i < 5; i++) { ctx.beginPath(); ctx.arc(-16 + i * 8, -23 + (i % 2) * 2, 6, 0, 7); ctx.fill(); }
+  // headlight + taillight
+  ctx.fillStyle = '#fff6a0'; ctx.fillRect(34, -4, 5, 6);
+  ctx.fillStyle = '#ff4030'; ctx.fillRect(-39, -4, 3, 6);
+  // headlight beam
+  const beam = ctx.createLinearGradient(38, 0, 140, 0);
+  beam.addColorStop(0, 'rgba(255,250,180,0.45)'); beam.addColorStop(1, 'rgba(255,250,180,0)');
+  ctx.fillStyle = beam; ctx.beginPath(); ctx.moveTo(38, -2); ctx.lineTo(140, -28); ctx.lineTo(140, 28); ctx.lineTo(38, 4); ctx.fill();
+  // wheels
+  for (const wx of [-22, 22]) {
+    ctx.fillStyle = '#1a1a1a'; ctx.beginPath(); ctx.arc(wx, 12, 9, 0, 7); ctx.fill();
+    ctx.fillStyle = '#aaa'; ctx.save(); ctx.translate(wx, 12); ctx.rotate(wheel); ctx.fillRect(-1, -6, 2, 12); ctx.fillRect(-6, -1, 12, 2); ctx.restore();
+  }
+  // "BEERCAR" on the side
+  ctx.fillStyle = '#5a2c00'; ctx.font = '7px ' + FONT; ctx.textBaseline = 'top'; ctx.textAlign = 'left'; ctx.fillText('BEERCAR', -28, -1);
+  ctx.restore();
+}
+function drawBeercar() {
+  ctx.save();
+  if (bc.shake > 0.5) ctx.translate((Math.random() - 0.5) * bc.shake, (Math.random() - 0.5) * bc.shake);
+  if (bc.phase === 'intro') {
+    ctx.fillStyle = '#000'; ctx.fillRect(-20, -20, W + 40, H + 40);
+    const s = Math.min(1, bc.t / 40);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.font = Math.round(48 * s + 1) + 'px ' + FONT; ctx.fillStyle = '#ffcf5a';
+    ctx.fillText('BEERCAR', W / 2 + (Math.random() - 0.5) * 4, 110);
+    ctx.font = '12px ' + FONT; ctx.fillStyle = '#fff';
+    if (bc.t > 50) ctx.fillText('no lanterns. no puzzles. no brakes.', W / 2, 190);
+    drawCar(W / 2 + (Math.random() - 0.5) * 3, 320, 0, bc.t / 2, 2.2);
+    ctx.textAlign = 'left';
+  } else if (bc.phase === 'drive' || bc.phase === 'boom') {
+    drawTiles(bc.tiles, THEMES[bc.room.theme], frame);
+    for (const o of bc.objs) {
+      if (o.fly) {
+        if (o.fly.y > H + 80) continue;
+        ctx.save(); ctx.translate(o.fly.x + 16, o.fly.y + 16); ctx.rotate(o.fly.rot);
+        drawObject(Object.assign({}, o, { x: 0, y: 0 }), frame, -16, -16); ctx.restore();
+      } else drawObject(o, frame);
+    }
+    if (bc.phase === 'drive') drawCar(bc.car.x, bc.car.y, bc.car.ang, bc.car.wheel);
+    drawParticles();
+    if (bc.banner > 0 && bc.phase === 'drive') {
+      ctx.globalAlpha = Math.min(1, bc.banner / 20);
+      ctx.font = '14px ' + FONT; ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+      ctx.fillStyle = '#000'; ctx.fillText(bc.room.name.toUpperCase() + ' — WRECKED', W / 2 + 2, 18);
+      ctx.fillStyle = '#ffcf5a'; ctx.fillText(bc.room.name.toUpperCase() + ' — WRECKED', W / 2, 16);
+      ctx.globalAlpha = 1; ctx.textAlign = 'left';
+    }
+  } else if (bc.phase === 'end') {
+    ctx.fillStyle = '#1a0f00'; ctx.fillRect(-20, -20, W + 40, H + 40);
+    drawParticles();
+    ctx.textAlign = 'center'; ctx.textBaseline = 'top';
+    ctx.font = '36px ' + FONT; ctx.fillStyle = '#ffcf5a'; ctx.fillText('THE END', W / 2, 90);
+    ctx.font = '12px ' + FONT; ctx.fillStyle = '#fff';
+    ctx.fillText('(the beercar ending)', W / 2, 146);
+    drawCar(W / 2, 270, 0, frame / 3, 2);
+    ctx.font = '11px ' + FONT; ctx.fillStyle = '#e8d8b0';
+    ctx.fillText(`Things wrecked: ${bc.wrecked}`, W / 2, 340);
+    ctx.fillText('Lanterns lit: 0      Puzzles solved: 0', W / 2, 362);
+    ctx.fillText('Doors opened politely: 0', W / 2, 384);
+    if (bc.t > 120 && frame % 60 < 40) { ctx.fillStyle = '#aaa'; ctx.font = '10px ' + FONT; ctx.fillText('Press Z to return to the title', W / 2, 440); }
+    ctx.textAlign = 'left';
+  }
+  ctx.restore();
+  if (bc.flash > 0) { ctx.fillStyle = `rgba(255,255,255,${bc.flash / 40})`; ctx.fillRect(0, 0, W, H); }
+}
+function drawParticles() {
+  for (const p of bc.parts) {
+    ctx.fillStyle = p.c;
+    if (p.smoke || p.bubble) { ctx.beginPath(); ctx.arc(p.x, p.y, p.s / 2, 0, 7); ctx.fill(); }
+    else { ctx.save(); ctx.translate(p.x, p.y); ctx.rotate(p.rot); ctx.fillRect(-p.s / 2, -p.s / 2, p.s, p.s); ctx.restore(); }
+  }
+}
+
+// =====================================================================
+//  MAIN LOOP
+// =====================================================================
+function update() {
+  if (P('mute')) Audio2.toggleMute();
+  if (fade) { updateFade(); return; }
+  switch (state) {
+    case 'boot': bootUpdate(); break;
+    case 'intro': updateIntro(); break;
+    case 'splash': updateSplash(); break;
+    case 'title': updateTitle(); break;
+    case 'name': updateName(); break;
+    case 'confirm': updateConfirm(); break;
+    case 'overworld': updateOverworld(); break;
+    case 'ending': updateEnding(); break;
+    case 'beercar': updateBeercar(); break;
+    case 'encounter': updateEncounter(); break;
+    case 'battle': updateBattle(); break;
+    case 'gameover': updateGameOver(); break;
+    case 'adminpw': updateAdminPw(); break;
+    case 'admin': updateAdmin(); break;
+  }
+}
+function draw() {
+  ctx.textAlign = 'left';
+  switch (state) {
+    case 'boot': bootDraw(); break;
+    case 'intro': drawIntro(); break;
+    case 'splash': drawSplash(); break;
+    case 'title': drawTitle(); break;
+    case 'name': drawName(); break;
+    case 'confirm': drawConfirm(); break;
+    case 'overworld': drawOverworld(); break;
+    case 'ending': drawEnding(); break;
+    case 'beercar': drawBeercar(); break;
+    case 'encounter': drawEncounter(); break;
+    case 'battle': drawBattle(); break;
+    case 'gameover': drawGameOver(); break;
+    case 'adminpw': drawAdminPw(); break;
+    case 'admin': drawAdmin(); break;
+  }
+  drawCheatTag();
+  if (fade) { ctx.fillStyle = `rgba(0,0,0,${1 - Math.abs(fade.t - 14) / 14})`; ctx.fillRect(0, 0, W, H); }
+  if (Audio2.muted) { ctx.font = '8px ' + FONT; ctx.fillStyle = '#888'; ctx.fillText('MUTED', W - 56, 6); }
+}
+let last = performance.now(), acc = 0;
+function loop(now) {
+  acc += Math.min(100, now - last); last = now;
+  // keep the game running even if something goes wrong in one frame
+  try {
+    while (acc >= 1000 / 60) { update(); pressed.clear(); frame++; acc -= 1000 / 60; }
+    Audio2.tick();
+    draw();
+  } catch (err) { console.error('[Lanternfall]', err); pressed.clear(); acc = 0; }
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
