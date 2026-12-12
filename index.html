@@ -28,6 +28,7 @@
 <script src="admin.js"></script>
 <script src="rummage.js"></script>
 <script src="lastlight.js"></script>
+<script src="memory.js"></script>
 <script>
 "use strict";
 // =====================================================================
@@ -141,6 +142,7 @@ const Audio2 = (() => {
     ring() { if (!ac || muted) return; for (let i = 0; i < 6; i++) tone(i % 2 ? 1320 : 1760, ac.currentTime + i * 0.07, 0.06, 'triangle', 0.08); },
     alert() { if (!ac || muted) return; tone(1200, ac.currentTime, 0.12, 'square', 0.1); tone(1600, ac.currentTime + 0.08, 0.15, 'square', 0.08); },
     whoosh() { if (!ac || muted) return; noise(ac.currentTime, 0.3, 0.2, 3000); },
+    wind() { if (!ac || muted) return; noise(ac.currentTime, 3.5, 0.12, 350); noise(ac.currentTime + 1.2, 2.5, 0.06, 600); },
     hurt() { if (!ac || muted) return; tone(200, ac.currentTime, 0.15, 'square', 0.15); noise(ac.currentTime, 0.12, 0.25, 1500); },
     slash() { if (!ac || muted) return; noise(ac.currentTime, 0.25, 0.25, 5000); },
     hit() { if (!ac || muted) return; tone(140, ac.currentTime, 0.2, 'square', 0.15); noise(ac.currentTime, 0.15, 0.3, 1200); },
@@ -516,7 +518,7 @@ function drawBox(x, y, w, h) {
   ctx.strokeStyle = '#fff'; ctx.lineWidth = 4; ctx.strokeRect(x + 2, y + 2, w - 4, h - 4);
 }
 function drawDialog() {
-  const top = G && G.y > H * 0.62;
+  const top = state === 'overworld' && G && G.y > H * 0.62;
   const by = top ? 12 : H - 152;
   drawBox(20, by, W - 40, 140);
   ctx.font = '14px ' + FONT; ctx.fillStyle = '#fff'; ctx.textBaseline = 'top';
@@ -794,6 +796,7 @@ function drawPlayer(x, y, dir, step, scale = 1) {
   else if (dir === 'left') { ctx.fillRect(2, -33, 6, 8); ctx.fillStyle = '#222'; ctx.fillRect(-5, -28, 2, 3); }
   else if (dir === 'right') { ctx.fillRect(-8, -33, 6, 8); ctx.fillStyle = '#222'; ctx.fillRect(3, -28, 2, 3); }
   else { ctx.fillRect(-8, -33, 3, 6); ctx.fillRect(5, -33, 3, 6); ctx.fillStyle = '#222'; ctx.fillRect(-4, -28, 2, 3); ctx.fillRect(2, -28, 2, 3); }
+  if (redEyes) drawRedEyes(dir);
   ctx.restore();
 }
 
@@ -822,7 +825,8 @@ function interact() {
     if (o.type === 'npc') {
       const n = G.talks[o.name] || 0;
       G.talks[o.name] = n + 1;
-      return say(o.talk[Math.min(n, o.talk.length - 1)], { voice: o.voice, name: o.name });
+      const pages = o.talk[Math.min(n, o.talk.length - 1)];
+      return say(n === 0 ? memTalk(o.name, pages) : pages, { voice: o.voice, name: o.name });
     }
     if (o.type === 'item') {
       if (G.items.length >= 8) return say(['* Your pockets are full.']);
@@ -831,7 +835,7 @@ function interact() {
     }
     if (o.type === 'save') {
       G.hp = G.maxhp;
-      return say(['* (The lantern hums softly. Its warmth settles in your chest.)', '* (HP fully restored.)', `* ${G.name}  LV ${G.lv}  ${fmtTime(G.time)}  -  ${ROOMS[G.room].name}`],
+      return say(memSaveLines(['* (The lantern hums softly. Its warmth settles in your chest.)', '* (HP fully restored.)', `* ${G.name}  LV ${G.lv}  ${fmtTime(G.time)}  -  ${ROOMS[G.room].name}`]),
         { choices: ['Save', 'Return'], onChoice: c => {
           if (c === 0) { doSave(); Audio2.save(); say(['* (The lantern will remember you.)']); }
         } });
@@ -907,7 +911,7 @@ function updateOverworld() {
     G.flags.wickStarted = true; G.dir = 'right'; walkAnim = 0;
     const wick = { type: 'npc', kind: 'wick', name: 'Wick', x: 11, y: Math.max(5, Math.min(9, Math.floor(G.y / T))) };
     objs.push(wick); Audio2.stop();
-    say(['* Oh! Hiya there!', '* I\'m WICK. Wick the candle!', '* Hmmm... you\'re new to the Hollowdeep, aren\'t ya?', '* Gosh, you must be so confused. Somebody oughta teach you how things work down here!', '* Guess little old me will have to do. Ready? Here we go!'],
+    say(memWickIntro(['* Oh! Hiya there!', '* I\'m WICK. Wick the candle!', '* Hmmm... you\'re new to the Hollowdeep, aren\'t ya?', '* Gosh, you must be so confused. Somebody oughta teach you how things work down here!', '* Guess little old me will have to do. Ready? Here we go!']),
       { name: 'Wick', voice: 1000, onDone: () => { objs = objs.filter(o => o !== wick); startEncounter('wick', { tutorial: true }); } });
     return;
   }
@@ -1081,6 +1085,7 @@ function specialFor(name) { const v = SPECIAL[name.toLowerCase()]; return typeof
 //  OPENING: boot -> story intro -> title splash -> instructions/continue
 // =====================================================================
 function bootUpdate() {
+  if (pressed.size && MEM.erased) { enterVoid(); return; }
   if (pressed.size) { state = 'intro'; intro = { i: 0, t: 0, shown: 0 }; Audio2.play(SONGS.intro); }
 }
 function bootDraw() {
@@ -1231,6 +1236,7 @@ function drawIntro() {
 // ---- title splash ----
 let splashT = 0;
 function updateSplash() {
+  if (MEM.erased) { enterVoid(); return; }
   splashT++;
   if (splashT > 40 && P('ok')) { state = 'title'; titleSel = 0; Audio2.select(); Audio2.play(SONGS.title); return; }
   if (splashT > 1500) { state = 'intro'; intro = { i: 0, t: 0, shown: 0 }; Audio2.play(SONGS.intro); } // idle: replay the story
@@ -1240,7 +1246,8 @@ function drawSplash() {
   ctx.textAlign = 'center'; ctx.textBaseline = 'top';
   ctx.font = '44px ' + FONT;
   ctx.fillStyle = '#5a3a10'; ctx.fillText('LANTERNFALL', W / 2 + 4, 194);
-  ctx.fillStyle = '#ffcf5a'; ctx.fillText('LANTERNFALL', W / 2, 190);
+  ctx.fillStyle = memTitleColor(); ctx.fillText('LANTERNFALL', W / 2, 190);
+  drawSplashMemory();
   if (splashT > 120) { ctx.font = '10px ' + FONT; ctx.fillStyle = frame % 70 < 50 ? '#888' : '#444'; ctx.fillText('[PRESS Z OR ENTER]', W / 2, 330); }
   ctx.font = '8px ' + FONT; ctx.fillStyle = '#666';
   ctx.fillText('Inspired by UNDERTALE by Toby Fox.', W / 2, 432);
@@ -1249,8 +1256,9 @@ function drawSplash() {
 }
 
 // ---- instructions (new game) / continue screen ----
-function titleOpts() { return hasSave() ? ['Continue', 'Reset', 'Admin'] : ['Begin Game', 'Sound: ' + (Audio2.muted ? 'Off' : 'On'), 'Admin']; }
+function titleOpts() { return hasSave() ? ['Continue', memResetLabel(), 'Admin'] : ['Begin Game', 'Sound: ' + (Audio2.muted ? 'Off' : 'On'), 'Admin']; }
 function updateTitle() {
+  if (MEM.erased) { enterVoid(); return; }
   const opts = titleOpts();
   if (P('up') || P('left')) { titleSel = (titleSel + opts.length - 1) % opts.length; Audio2.move(); }
   if (P('down') || P('right')) { titleSel = (titleSel + 1) % opts.length; Audio2.move(); }
@@ -1263,7 +1271,7 @@ function updateTitle() {
     if (o === 'Continue') {
       G = loadSave(); if (!G) return;
       startFade(() => { state = 'overworld'; enterRoom(G.room, G.x, G.y); });
-    } else { state = 'name'; nameBuf = ''; nameSel = 0; typedChars = []; }
+    } else { pendingTrueReset = o === 'True Reset'; state = 'name'; nameBuf = ''; nameSel = 0; typedChars = []; }
   }
 }
 function drawTitle() {
@@ -1343,12 +1351,12 @@ function updateConfirm() {
   if (P('ok')) {
     if (confirmSel === 0) { state = 'name'; Audio2.move(); return; }
     Audio2.select();
-    G = newGame(nameBuf);
+    G = newGame(nameBuf); memNewRun(G);
     const sp = specialFor(nameBuf); if (sp && sp.apply) sp.apply(G);
     if (nameBuf.toLowerCase() === 'beercar') { startBeercar(); return; }
     Audio2.stop();
     startFade(() => { state = 'overworld'; enterRoom('glade', G.x, G.y); G.dir = 'down';
-      say(['* (You fell a very long way.)', '* (Soft, glowing flowers broke your fall.)', '* (Somewhere far away, a lantern flickers to life.)'], { voice: 400 }); });
+      say(memFallLines(['* (You fell a very long way.)', '* (Soft, glowing flowers broke your fall.)', '* (Somewhere far away, a lantern flickers to life.)']), { voice: 400 }); });
   }
 }
 function drawConfirm() {
@@ -1372,7 +1380,8 @@ function drawConfirm() {
 let endT = 0;
 function updateEnding() {
   endT++;
-  if (endT > endingLen() && P('ok')) { state = 'splash'; splashT = 0; Audio2.stop(); Audio2.sting(); }
+  if (endT === 1 && G) memRecord(G.flags.endRoute || 'neutral');
+  if (endT > endingLen() && P('ok')) { if (G && G.flags.endRoute && memAfterEnding()) return; state = 'splash'; splashT = 0; Audio2.stop(); Audio2.sting(); }
 }
 function drawEnding() {
   if (drawRouteEnding()) return;
@@ -1610,6 +1619,9 @@ function update() {
     case 'confirm': updateConfirm(); break;
     case 'overworld': updateOverworld(); break;
     case 'ending': updateEnding(); break;
+    case 'erase': updateErase(); break;
+    case 'void': updateVoid(); break;
+    case 'epilogue': updateEpilogue(); break;
     case 'beercar': updateBeercar(); break;
     case 'encounter': updateEncounter(); break;
     case 'battle': updateBattle(); break;
@@ -1629,6 +1641,9 @@ function draw() {
     case 'confirm': drawConfirm(); break;
     case 'overworld': drawOverworld(); break;
     case 'ending': drawEnding(); break;
+    case 'erase': drawErase(); break;
+    case 'void': drawVoid(); break;
+    case 'epilogue': drawEpilogue(); break;
     case 'beercar': drawBeercar(); break;
     case 'encounter': drawEncounter(); break;
     case 'battle': drawBattle(); break;

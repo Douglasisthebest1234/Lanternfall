@@ -182,6 +182,7 @@ function judgment() {
   const open = ['* hey, kid.', '* this is the hall of embers. every light that ever went out down here... ends up as a little ember on these walls.',
     '* so before you go see the king, somebody\'s gotta take a look at yours.', `* LV ${G.lv}. ${k} ${k === 1 ? 'light' : 'lights'} put out. ${spared} big ones spared.`];
   if (isRummage()) open.push('* ...and one raccoon. that\'s new. i\'m not putting that in the official record.');
+  open.push(...memDozy(route));
   if (route === 'pacifist') {
     dozySay(open.concat(['* zero.', '* you walked all the way here and didn\'t hurt a single soul.',
       '* talon won\'t stop talking about you. pell writes you letters she never sends. even lure smiles now. it\'s terrifying.',
@@ -226,6 +227,7 @@ function hollinScene() {
   if (route === 'pacifist') lines.push('* ...They tell me you haven\'t hurt a single soul down here.', '* Pell wrote to me. Pell hasn\'t written to me in years.', '* I wish that changed anything.');
   if (route === 'genocide') lines = ['* ...I know what you\'ve done.', '* Every light that went out, I felt it. Here.', '* Dozy was the last one. I felt that too.', '* I am too old to run, and too tired to forgive you.', '* Let us finish th—'];
   if (f.pellGone && route !== 'genocide') lines.push('* ...Pell\'s cottage went dark a while ago. I felt that one too.');
+  lines.push(...memHollin(route));
   if (route !== 'genocide') lines.push('* Raise your light, child.');
   hollinSay(lines, () => { cutLock = false; Audio2.stop(); startEncounter('hollin', { after: hollinAfter }); });
 }
@@ -650,7 +652,7 @@ function drawRouteEnding() {
     ctx.fillText(l, W / 2, 24 + i * 22);
   });
   ctx.globalAlpha = 1;
-  if (endT > endingLen() && frame % 60 < 40) { ctx.font = '10px ' + FONT; ctx.fillStyle = '#ccc'; ctx.fillText('Press Z to return to the title', W / 2, 455); }
+  if (endT > endingLen() && frame % 60 < 40) { ctx.font = '10px ' + FONT; ctx.fillStyle = '#ccc'; ctx.fillText(memEndPrompt(), W / 2, 455); }
   ctx.textAlign = 'left';
   return true;
 }

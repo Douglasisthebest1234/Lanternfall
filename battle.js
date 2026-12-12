@@ -547,7 +547,7 @@ function afterWick() {
   const pell = { type: 'npc', kind: 'moth', name: 'Pell', x: Math.min(18, Math.floor(G.x / T) + 2), y: Math.floor(G.y / T), voice: 700, talk: [['...']] };
   if (SOLID.has(tileAt(pell.x, pell.y))) pell.x = Math.floor(G.x / T) - 2;
   objs.push(pell); G.dir = pell.x * T > G.x ? 'right' : 'left';
-  say(['* Oh dear, oh dear! Are you alright?!'].concat(isRummage() ? ['* ...And why are you carrying a bag of rubbish, little one? ...No. No judgement. We all have our comforts.'] : [], ['* That was Wick. It likes to "play" with newcomers... like a cat with a moth. And believe me, I would know.',
+  say(['* Oh dear, oh dear! Are you alright?!'].concat(memPellLines(), isRummage() ? ['* ...And why are you carrying a bag of rubbish, little one? ...No. No judgement. We all have our comforts.'] : [], ['* That was Wick. It likes to "play" with newcomers... like a cat with a moth. And believe me, I would know.',
        '* I\'m Pell. I keep the lanterns lit down here in the Hollowdeep.', '* Here, let my lantern warm you up a bit.']),
       { name: 'Pell', voice: 700, onDone: () => {
         G.hp = G.maxhp; Audio2.save();

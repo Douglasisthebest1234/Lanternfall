@@ -126,6 +126,11 @@ const ADMIN_ROWS = [
   { label: () => { const c = charInfo(), f = c ? c.flags : {}; return 'Last Light: ' + (f.lastLight ? 'ACCEPTED' : f.llRefused ? 'REFUSED' : f.llOffered ? 'OFFERED' : 'not offered yet'); },
     tip: 'Z resets the Unlit\'s offer, so it can find you again at 1000+ kills.',
     act: () => { if (withChar(c => { if (c.flags.lastLight) c.maxhp = Math.max(20, c.maxhp - 50); c.hp = Math.min(c.hp, c.maxhp); delete c.flags.lastLight; delete c.flags.llOffered; delete c.flags.llRefused; })) { Audio2.move(); admMsg('Offer reset.'); } } },
+  { label: () => 'Route Memory: < ' + MEM_PRESETS[adm.mem || 0].name + ' >', tip: () => 'The game remembers: ' + memSummary() + '. LEFT / RIGHT picks, Z applies.',
+    adjust: d => { const n = MEM_PRESETS.length; adm.mem = ((adm.mem || 0) + d + n) % n; },
+    act: () => { const p = MEM_PRESETS[adm.mem || 0]; p.apply(); saveMem(); if (G && adm.from === 'overworld') G.memMood = memMood(); Audio2.save(); admMsg('Memory set: ' + p.name + '. ' + (MEM.erased && adm.from === 'title' ? 'Close the panel to enter the dark.' : 'Start a new game to see it.')); } },
+  { label: () => 'Skip The Dark (10 min wait)', tip: 'After the genocide ending, the screen stays black for 10 minutes. Z skips the wait.',
+    act: () => { MEM.voidTime = VOID_WAIT; saveMem(); admMsg(MEM.erased ? 'Skipped. Close the panel.' : 'Nothing to skip right now.'); } },
   { label: () => { const c = charInfo(); return 'Max HP: < ' + (c ? c.maxhp : '-') + ' >'; }, tip: 'LEFT / RIGHT to change by 10.',
     adjust: d => { withChar(c => { c.maxhp = Math.max(10, Math.min(999, c.maxhp + d * 10)); c.hp = c.maxhp; }); } },
   { label: () => { const c = charInfo(); return 'Gold +100   (now ' + (c ? c.gold : '-') + 'G)'; }, tip: 'Z for +100 gold.', act: () => { if (withChar(c => { c.gold += 100; })) Audio2.item(); } },
@@ -166,7 +171,7 @@ function drawAdmin() {
   ctx.fillText(adm.from === 'overworld' ? 'editing: current game' : 'editing: save file', 360, 38);
   ctx.font = '11px ' + FONT;
   ADMIN_ROWS.forEach((r, i) => {
-    const y = 62 + i * 21;
+    const y = 56 + i * 19;
     ctx.fillStyle = i === adm.sel ? '#ffd84a' : '#fff';
     ctx.fillText(r.label(), 92, y);
     if (i === adm.sel) drawHeartCursor(66, y - 2);
