@@ -259,7 +259,7 @@ function updateErase() {
 function beginTear() { ER.tear = 1; Audio2.boom(); }
 function eraseWorld() {
   MEM.erased = true; MEM.voidTime = 0; saveMem();
-  try { localStorage.removeItem(SAVE_KEY); } catch (e) {}
+  if (!(G && G.flags.adminSkip)) { try { localStorage.removeItem(SAVE_KEY); } catch (e) {} }
   shake = 0; enterVoid();
 }
 function drawErase() {
@@ -478,3 +478,40 @@ const MEM_PRESETS = [
   { name: 'World Erased (after Genocide)', apply: () => { MEM = Object.assign(MEM_BLANK(), { genocide: 1, last: 'genocide', runs: 1, erased: true }); } },
   { name: 'Light Sold', apply: () => { MEM = Object.assign(MEM_BLANK(), { genocide: 1, last: 'genocide', runs: 1, soldLight: true, sold: 1 }); } },
 ];
+
+// ---------------------------------------------------------------------
+//  ADMIN: skip straight to an ending
+//  Plays on a throwaway copy of your game, so your real save is never
+//  changed (not even by the genocide erase). The ending IS remembered,
+//  like a real one, so the next run reacts to it.
+// ---------------------------------------------------------------------
+const SKIP_ENDINGS = [
+  { name: 'Pacifist', tip: 'The pacifist credits, then Pell on the hill and the photo.', route: 'pacifist' },
+  { name: 'True Pacifist', tip: 'The true ending credits, then Pell on the hill and the photo.', route: 'true' },
+  { name: 'Neutral', tip: 'The neutral ending credits.', route: 'neutral' },
+  { name: 'Genocide', tip: 'The genocide credits, then the Unlit\'s erase and 10 minutes of dark (P skips it).', route: 'genocide' },
+  { name: 'Pell Epilogue only', tip: 'Skip the credits: straight to Pell on the hill and the photo.', route: 'pacifist', jump: 'epilogue' },
+  { name: 'Erase Scene only', tip: 'Skip the credits: straight to the Unlit\'s erase.', route: 'genocide', jump: 'erase' },
+];
+function adminSkipToEnding(i) {
+  const e = SKIP_ENDINGS[i], base = (adm && adm.from === 'overworld' && G) ? G : (loadSave() || newGame('ADMIN'));
+  const g = JSON.parse(JSON.stringify(base)), f = g.flags;
+  if (!g.memMood) g.memMood = memMood();
+  f.adminSkip = true; f.finalDone = true; f.endRoute = e.route; delete f.memRecorded;
+  if (e.route === 'pacifist' || e.route === 'true') {
+    g.kills = 0; f.hollinSpared = true; f.wickSpared = true; f.marqueeDone = true;
+    for (const k of BOSS_FLAGS.concat(['dozyGone', 'hollinGone', 'wickGone', 'lanternOut', 'unlitGone'])) delete f[k];
+    if (e.route === 'true') { f.dinnerDone = true; f.trueDone = true; }
+  } else if (e.route === 'neutral') {
+    g.kills = Math.max(1, Math.min(9, g.kills || 3)); f.hollinSpared = true; f.wickSpared = true;
+  } else {
+    g.kills = Math.max(30, g.kills || 0); for (const k of BOSS_FLAGS.concat(['dozyGone', 'hollinGone', 'wickGone', 'lanternOut'])) f[k] = true;
+  }
+  G = g; adm = null; dlg = null; shop = null; menu = null; Audio2.stop(); state = 'skip'; // nothing to draw while it fades
+  startFade(() => {
+    if (e.jump === 'epilogue') { memRecord('pacifist'); return startEpilogue(); }
+    if (e.jump === 'erase') { memRecord('genocide'); return startErase(); }
+    state = 'ending'; endT = 0;
+    Audio2.play(e.route === 'genocide' ? null : e.route === 'true' ? SONGS.truelight : e.route === 'pacifist' ? SONGS.sunrise : SONGS.ending);
+  });
+}
