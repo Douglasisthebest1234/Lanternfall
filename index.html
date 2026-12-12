@@ -1242,6 +1242,9 @@ function drawSplash() {
   ctx.fillStyle = '#5a3a10'; ctx.fillText('LANTERNFALL', W / 2 + 4, 194);
   ctx.fillStyle = '#ffcf5a'; ctx.fillText('LANTERNFALL', W / 2, 190);
   if (splashT > 120) { ctx.font = '10px ' + FONT; ctx.fillStyle = frame % 70 < 50 ? '#888' : '#444'; ctx.fillText('[PRESS Z OR ENTER]', W / 2, 330); }
+  ctx.font = '8px ' + FONT; ctx.fillStyle = '#666';
+  ctx.fillText('Inspired by UNDERTALE by Toby Fox.', W / 2, 432);
+  ctx.fillText('A free fan-made game. Not affiliated with or endorsed by Toby Fox.', W / 2, 448);
   ctx.textAlign = 'left';
 }
 
@@ -1281,7 +1284,7 @@ function drawTitle() {
     opts.forEach((o, i) => { ctx.fillStyle = i === titleSel ? '#ffd84a' : '#fff'; ctx.fillText(o, 150, 340 + i * 40); if (i === titleSel) drawHeartCursor(122, 340 + i * 40); });
   }
   ctx.font = '8px ' + FONT; ctx.fillStyle = '#555'; ctx.textAlign = 'center';
-  ctx.fillText('LANTERNFALL  -  walkthrough build', W / 2, 455); ctx.textAlign = 'left';
+  ctx.fillText('LANTERNFALL  -  inspired by UNDERTALE by Toby Fox. Not affiliated.', W / 2, 455); ctx.textAlign = 'left';
 }
 function updateName() {
   for (const c of typedChars) {
