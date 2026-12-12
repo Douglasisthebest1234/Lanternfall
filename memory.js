@@ -515,3 +515,10 @@ function adminSkipToEnding(i) {
     Audio2.play(e.route === 'genocide' ? null : e.route === 'true' ? SONGS.truelight : e.route === 'pacifist' ? SONGS.sunrise : SONGS.ending);
   });
 }
+
+// ADMIN: forget every genocide run (and everything that came from one)
+function memForgetGeno() {
+  Object.assign(MEM, { genocide: 0, soldLight: false, sold: 0, erased: false, voidTime: 0 });
+  if (MEM.last === 'genocide') MEM.last = MEM.true ? 'true' : MEM.pacifist ? 'pacifist' : MEM.neutral ? 'neutral' : null;
+  saveMem();
+}

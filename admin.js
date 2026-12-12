@@ -132,6 +132,9 @@ const ADMIN_ROWS = [
   { label: () => 'Skip to Ending: < ' + SKIP_ENDINGS[adm.end || 0].name + ' >', tip: () => SKIP_ENDINGS[adm.end || 0].tip + ' LEFT / RIGHT picks, Z goes. Your save is not changed.',
     adjust: d => { const n = SKIP_ENDINGS.length; adm.end = ((adm.end || 0) + d + n) % n; },
     act: () => adminSkipToEnding(adm.end || 0) },
+  { label: () => 'Forget Genocide' + (MEM.genocide || MEM.soldLight || MEM.erased ? '' : '   (nothing to forget)'),
+    tip: 'Z makes the game forget every genocide run: no erased world, no sold light, no red eyes. Pacifist and neutral memories stay.',
+    act: () => { memForgetGeno(); if (G && adm.from === 'overworld') G.memMood = memMood(); Audio2.save(); admMsg('Forgotten. The game remembers: ' + memSummary() + '.'); } },
   { label: () => 'Skip The Dark (10 min wait)', tip: 'After the genocide ending, the screen stays black for 10 minutes. Z skips the wait.',
     act: () => { MEM.voidTime = VOID_WAIT; saveMem(); admMsg(MEM.erased ? 'Skipped. Close the panel.' : 'Nothing to skip right now.'); } },
   { label: () => { const c = charInfo(); return 'Max HP: < ' + (c ? c.maxhp : '-') + ' >'; }, tip: 'LEFT / RIGHT to change by 10.',
@@ -174,7 +177,7 @@ function drawAdmin() {
   ctx.fillText(adm.from === 'overworld' ? 'editing: current game' : 'editing: save file', 360, 38);
   ctx.font = '11px ' + FONT;
   ADMIN_ROWS.forEach((r, i) => {
-    const y = 56 + i * 18;
+    const y = 56 + i * 17;
     ctx.fillStyle = i === adm.sel ? '#ffd84a' : '#fff';
     ctx.fillText(r.label(), 92, y);
     if (i === adm.sel) drawHeartCursor(66, y - 2);
